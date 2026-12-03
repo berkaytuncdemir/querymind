@@ -20,7 +20,7 @@ and re-running `EXPLAIN ANALYZE`.
 
 | | |
 |---|---|
-| **1M-row benchmark** | Frequency-weighted workload time **22.54 s → 39.15 ms per hour of workload (−99.83 %)**, measured, not estimated |
+| **1M-order benchmark** | Frequency-weighted workload time **22.54 s → 39.15 ms per hour of workload (−99.83 %)**, measured, not estimated |
 | **Write-aware** | HOT-update-aware B-tree maintenance model; a tunable *write penalty weight* rejects indexes whose writes cost more than their reads save |
 | **Validated** | HypoPG what-if plans + shadow DB `EXPLAIN ANALYZE` before/after, indexes always dropped afterwards |
 | **Explainable** | Every candidate carries a decision (selected / rejected: budget, write penalty, no read gain, subsumed / redundant) and every query a root-cause analysis |
@@ -276,25 +276,12 @@ QueryMind.sln
 4. **Generate candidates** — single-column, *equality-first-then-one-range* composites, order-providing
    indexes, join-key indexes and covering `INCLUDE` variants; deduplicated (B-tree backward-scan
    equivalence) and pruned against existing index prefixes and tiny tables.
-5. **What-if costing** — `AnalyticalCostEstimator` mirrors `costsize.c` / `btcostestimate`: leaf page
-   reads, descent charge, Mackert–Lohman heap fetches interpolated by `correlation²`, index-only
-   visibility savings, Sort elimination with Limit short-circuit, parameterised lookups.
-   The HypoPG simulator validates its choices against the real planner (see above).
-6. **Write penalty** — `WritePenaltyModel` charges per-tuple B-tree maintenance (descent CPU, leaf
-   write-back depending on key monotonicity, amortised page splits, WAL bytes) and VACUUM cleanup
-   amortised over an autovacuum cycle. UPDATEs are **HOT-aware**: an index on a modified column makes
-   every UPDATE non-HOT, so *all* indexes of the table pay — a super-additive effect.
-7. **Select** — maximise
-
-   ```
-   Net(S) = Σ_q f_q · Σ_{a∈scans(q)} max_{i∈S} benefit(a,i)  −  Σ_w f_w · [M_w(E ∪ S) − M_w(E)]
-   subject to Σ_{i∈S} size(i) ≤ budget
-   ```
-
-   with a benefit-density **greedy** (with best-single-item fallback, a ½-approximation for the
-   additive case), an exact **0/1 knapsack DP** on the additive relaxation, and a **local search**
-   (drop / add / swap) on the true, interaction-aware objective. The engine keeps the best result and
-   reports every strategy's trace for explainability.
+5. **What-if costing** — `AnalyticalCostEstimator` prices each access/candidate pair, including
+   parameterised lookups (model details under [Write-penalty cost function](#1-write-penalty-cost-function)).
+6. **Write penalty** — `WritePenaltyModel` charges per-tuple B-tree maintenance and VACUUM cleanup
+   amortised over an autovacuum cycle, HOT-aware for UPDATEs.
+7. **Select** — greedy, knapsack DP and local search maximise `Net(S)` under the storage budget; the
+   engine keeps the best result and reports every strategy's trace for explainability.
 
 
 ## API
