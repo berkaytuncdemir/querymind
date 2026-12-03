@@ -1,6 +1,13 @@
-# QueryMind local stack: PostgreSQL 16 + HypoPG (target_db and isolated shadow_db) and the QueryMind API.
+# QueryMind local stack, one command:
 #   docker compose up --build
-#   API: http://localhost:8080 (X-Api-Key: value of QUERYMIND_API_KEY)
+#
+#   Dashboard  http://localhost:3000   (nginx: static UI + reverse proxy for /api and /hubs)
+#   API        http://localhost:8080   (X-Api-Key: value of QUERYMIND_API_KEY)
+#   PostgreSQL localhost:5432          (target_db + shadow_db, HypoPG installed)
+#
+# On first start the API loads the demo dataset (~3.5M rows per database, binary COPY) into target_db and
+# shadow_db, and the dashboard offers one-click demo sessions. The default secrets below are for local use only:
+# set QUERYMIND_API_KEY, QUERYMIND_JWT_SIGNING_KEY and QUERYMIND_DEMO_MODE=false for anything shared.
 services:
   postgres:
     build: ./docker/postgres
@@ -15,15 +22,16 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d target_db"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d target_db && psql -U postgres -d shadow_db -tAc 'SELECT 1' >/dev/null"]
       interval: 5s
       timeout: 5s
-      retries: 20
+      retries: 30
 
   api:
     build:
       context: .
       dockerfile: src/QueryMind.Api/Dockerfile
+    image: querymind/api:latest
     depends_on:
       postgres:
         condition: service_healthy
@@ -34,14 +42,37 @@ services:
       QueryMind__Database__ShadowConnectionString: Host=postgres;Database=shadow_db;Username=postgres;Password=${POSTGRES_PASSWORD:-postgres}
       QueryMind__Database__HistoryDatabasePath: /data/querymind-history.db
       QueryMind__Security__ApiKeys__0__Name: compose
-      QueryMind__Security__ApiKeys__0__Key: ${QUERYMIND_API_KEY:?Set QUERYMIND_API_KEY (at least 16 characters)}
-      QueryMind__Security__Jwt__SigningKey: ${QUERYMIND_JWT_SIGNING_KEY:?Set QUERYMIND_JWT_SIGNING_KEY (at least 32 bytes)}
+      QueryMind__Security__ApiKeys__0__Key: ${QUERYMIND_API_KEY:-local-compose-api-key-change-me}
+      QueryMind__Security__Jwt__SigningKey: ${QUERYMIND_JWT_SIGNING_KEY:-local-compose-jwt-signing-key-change-me-0123456789}
+      QueryMind__Security__DemoMode: ${QUERYMIND_DEMO_MODE:-true}
+      QueryMind__Seeder__SeedOnStartup: ${QUERYMIND_SEED_ON_STARTUP:-true}
+      QueryMind__Seeder__Scale: ${QUERYMIND_SEED_SCALE:-1}
       QueryMind__Ai__Anthropic__ApiKey: ${ANTHROPIC_API_KEY:-}
       QueryMind__Ai__OpenAI__ApiKey: ${OPENAI_API_KEY:-}
     ports:
       - "8080:8080"
     volumes:
       - history:/data
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /health HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ' 200 ' <&3"]
+      interval: 10s
+      timeout: 3s
+      start_period: 20s
+      retries: 6
+
+  web:
+    build: ./web
+    image: querymind/web:latest
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "3000:80"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/nginx-health"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
 
 volumes:
   pgdata:
