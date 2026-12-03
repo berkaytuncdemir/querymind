@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <RootNamespace>QueryMind.Api</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\QueryMind.Application\QueryMind.Application.csproj" />
+    <ProjectReference Include="..\QueryMind.Infrastructure\QueryMind.Infrastructure.csproj" />
+  </ItemGroup>
+</Project>

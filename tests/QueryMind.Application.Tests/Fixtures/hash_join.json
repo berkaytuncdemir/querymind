@@ -1,0 +1,88 @@
+[
+  {
+    "Plan": {
+      "Node Type": "Hash Join",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Join Type": "Inner",
+      "Startup Cost": 2250.63,
+      "Total Cost": 23209.64,
+      "Plan Rows": 500,
+      "Plan Width": 30,
+      "Actual Startup Time": 9.811,
+      "Actual Total Time": 120.420,
+      "Actual Rows": 512,
+      "Actual Loops": 1,
+      "Inner Unique": true,
+      "Hash Cond": "(o.customer_id = c.id)",
+      "Shared Hit Blocks": 4120,
+      "Shared Read Blocks": 5214,
+      "Plans": [
+        {
+          "Node Type": "Seq Scan",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Relation Name": "orders",
+          "Alias": "o",
+          "Startup Cost": 0.00,
+          "Total Cost": 18334.00,
+          "Plan Rows": 1000000,
+          "Plan Width": 16,
+          "Actual Startup Time": 0.015,
+          "Actual Total Time": 58.200,
+          "Actual Rows": 1000000,
+          "Actual Loops": 1,
+          "Shared Hit Blocks": 3120,
+          "Shared Read Blocks": 5214
+        },
+        {
+          "Node Type": "Hash",
+          "Parent Relationship": "Inner",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Startup Cost": 2250.00,
+          "Total Cost": 2250.00,
+          "Plan Rows": 50,
+          "Plan Width": 22,
+          "Actual Startup Time": 9.790,
+          "Actual Total Time": 9.791,
+          "Actual Rows": 51,
+          "Actual Loops": 1,
+          "Hash Buckets": 1024,
+          "Original Hash Buckets": 1024,
+          "Hash Batches": 1,
+          "Original Hash Batches": 1,
+          "Peak Memory Usage": 11,
+          "Shared Hit Blocks": 1000,
+          "Shared Read Blocks": 0,
+          "Plans": [
+            {
+              "Node Type": "Seq Scan",
+              "Parent Relationship": "Outer",
+              "Parallel Aware": false,
+              "Async Capable": false,
+              "Relation Name": "customers",
+              "Alias": "c",
+              "Startup Cost": 0.00,
+              "Total Cost": 2250.00,
+              "Plan Rows": 50,
+              "Plan Width": 22,
+              "Actual Startup Time": 0.030,
+              "Actual Total Time": 9.770,
+              "Actual Rows": 51,
+              "Actual Loops": 1,
+              "Filter": "(c.country = 'IS'::bpchar)",
+              "Rows Removed by Filter": 99949,
+              "Shared Hit Blocks": 1000,
+              "Shared Read Blocks": 0
+            }
+          ]
+        }
+      ]
+    },
+    "Planning Time": 0.420,
+    "Triggers": [],
+    "Execution Time": 120.611
+  }
+]

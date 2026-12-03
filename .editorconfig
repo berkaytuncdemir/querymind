@@ -1,0 +1,16 @@
+root = true
+
+[*]
+indent_style = space
+insert_final_newline = true
+charset = utf-8
+
+[*.cs]
+indent_size = 4
+# Services are resolved through DI and intentionally expose instance members even when stateless.
+dotnet_diagnostic.CA1822.severity = none
+csharp_style_namespace_declarations = file_scoped:warning
+dotnet_sort_system_directives_first = true
+
+[*.{csproj,props,json,yml,yaml}]
+indent_size = 2
