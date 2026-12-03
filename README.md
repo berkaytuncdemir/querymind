@@ -20,12 +20,12 @@ and re-running `EXPLAIN ANALYZE`.
 
 | | |
 |---|---|
-| **1M-row benchmark** | Frequency-weighted workload time **25.44 s → 41.9 ms per hour of workload (−99.84 %)**, measured, not estimated |
+| **1M-row benchmark** | Frequency-weighted workload time **22.54 s → 39.15 ms per hour of workload (−99.83 %)**, measured, not estimated |
 | **Write-aware** | HOT-update-aware B-tree maintenance model; a tunable *write penalty weight* rejects indexes whose writes cost more than their reads save |
 | **Validated** | HypoPG what-if plans + shadow DB `EXPLAIN ANALYZE` before/after, indexes always dropped afterwards |
-| **Explainable** | Every candidate carries a decision (selected / rejected: budget, write penalty, no read gain, redundant) and every query a root-cause analysis |
+| **Explainable** | Every candidate carries a decision (selected / rejected: budget, write penalty, no read gain, subsumed / redundant) and every query a root-cause analysis |
 | **Fast demo data** | 7.1M rows (two databases) with Zipf/Pareto skew loaded by binary `COPY` in **6.4 s** (~1.1M rows/s) |
-| **Quality gates** | 370 .NET tests (17 against a real PostgreSQL 16 + HypoPG) and 41 frontend tests, zero warnings, strict TypeScript + type-checked ESLint |
+| **Quality gates** | 379 .NET tests (17 against a real PostgreSQL 16 + HypoPG) and 41 frontend tests, zero warnings, strict TypeScript + type-checked ESLint |
 
 ## Quick start (one command)
 
@@ -101,7 +101,7 @@ flowchart TD
     M --> X["Select under budget<br/>greedy · knapsack DP · local search"]
     X --> D{"Decision per candidate"}
     D -->|selected| H["HypoPG what-if<br/>planner cost before / after"]
-    D -->|rejected| R["Reason: budget · write penalty ·<br/>no read gain · redundant"]
+    D -->|rejected| R["Reason: budget · write penalty ·<br/>no read gain · subsumed / redundant"]
     H --> B["Shadow DB benchmark<br/>EXPLAIN ANALYZE ×N → CREATE INDEX → ×N → DROP"]
     B --> Rep["Report: measured speedup,<br/>buffers, index sizes, plans"]
 ```
@@ -131,6 +131,13 @@ subject to Σ_{i ∈ S} size(i) ≤ budget
 * Selection runs a benefit-density **greedy** (½-approximation with the best-single-item fallback), an exact
   **0/1 knapsack DP** on the additive relaxation and a **local search** (drop / add / swap) on the true,
   interaction-aware objective, and keeps the best result.
+* **Index subsumption.** Index A subsumes B when both are on the same table, B's key columns (with sort
+  directions) are a leading prefix of A's keys and every INCLUDE column of B is covered by A. Such a pair is never
+  selected together: greedy and local search skip a candidate that conflicts with the current set, the knapsack
+  result drops the member of a conflicting pair whose removal costs the objective least, and the refiner repairs a
+  start set before searching. Both candidates are still generated, because the narrow index can win when the
+  covering one does not fit the budget or pays too much write penalty. The loser is reported as
+  *subsumed by …* (`RejectedRedundant`).
 
 ### 2. HypoPG what-if simulation
 
@@ -159,16 +166,19 @@ the median.
 
 | Query (frequency / h) | Before | After | Speedup | Shared blocks |
 |---|---:|---:|---:|---:|
-| `orders WHERE customer_id = 4242 ORDER BY created_at DESC LIMIT 20` (800) | 23.51 ms | 0.022 ms | 1069× | 8 314 → 4 |
-| `orders WHERE status = 'paid' AND created_at >= … ORDER BY … LIMIT 50` (200) | 30.60 ms | 0.032 ms | 956× | 8 314 → 4 |
-| `customers WHERE email = …` (300) | 1.67 ms | 0.009 ms | 186× | 528 → 4 |
-| `UPDATE orders SET status = 'shipped' WHERE id = …` (150) | 0.042 ms | 0.055 ms | 0.8× | 15 → 21 |
-| `INSERT INTO orders …` (100) | 0.071 ms | 0.069 ms | 1.0× | 3 → 9 |
-| **Frequency-weighted workload time per hour** | **25.44 s** | **41.9 ms** | **−99.84 %** | |
+| `orders WHERE customer_id = 4242 ORDER BY created_at DESC LIMIT 20` (800) | 21.20 ms | 0.020 ms | 1060× | 8 314 → 4 |
+| `orders WHERE status = 'paid' AND created_at >= … ORDER BY … LIMIT 50` (200) | 25.41 ms | 0.029 ms | 876× | 8 314 → 4 |
+| `customers WHERE email = …` (300) | 1.60 ms | 0.014 ms | 114× | 528 → 4 |
+| `UPDATE orders SET status = 'shipped' WHERE id = …` (150) | 0.041 ms | 0.035 ms | 1.2× | 15 → 21 |
+| `INSERT INTO orders …` (100) | 0.101 ms | 0.079 ms | 1.3× | 3 → 9 |
+| **Frequency-weighted workload time per hour** | **22.54 s** | **39.15 ms** | **−99.83 %** | |
 
-* The advisor selected 4 of 15 candidates (119.9 MB in total). The cost model predicted −92.6 % and the HypoPG
-  planner −99.95 %.
-* The two write statements get slightly slower. That is the write penalty the model charges, made visible.
+* The advisor selected 3 of 15 candidates (117.5 MB in total): `orders(customer_id, created_at DESC) INCLUDE (…)`,
+  `orders(status, created_at) INCLUDE (id, total)` and `customers(email) INCLUDE (country, id, segment)`. The cost
+  model predicted −92.6 % and the HypoPG planner −99.95 %. The plain `customers(email)` and `orders(customer_id)`
+  candidates are rejected as *subsumed* by the covering indexes.
+* Sub-millisecond write timings are within run-to-run noise; the cost of the indexes shows in the shared blocks
+  each write touches (15 → 21 and 3 → 9), which is the write penalty the model charges.
 * The timings come from the plan tree shown in the dashboard: `Parallel Seq Scan` + `Sort` before, and a single
   `Index Only Scan` on `(customer_id, created_at DESC) INCLUDE (…)` after.
 
@@ -181,7 +191,7 @@ the median.
 | ![Query plan before](docs/screenshots/query-plan-before.png) | ![Query plan after](docs/screenshots/query-plan-after.png) |
 | **Plan canvas** (React Flow): operator, estimated vs actual rows with 10× / 100× misestimate badges, cost, exclusive time, rows removed by filters; *before / after* toggle | Same query after the recommended index: one `Index Only Scan` |
 | ![Root-cause drawer](docs/screenshots/root-cause-drawer.png) | ![Index candidates](docs/screenshots/index-candidates.png) |
-| **Root-cause drawer**: rule-based or LLM root causes and query rewrite suggestions, grounded in the plan | **Candidates**: read gain, write penalty, net benefit, size and the decision with its reason |
+| **Root-cause drawer**: rule-based or LLM root causes and query rewrite suggestions, grounded in the plan | **Candidates**: read gain, write penalty, net benefit, size and the decision with its reason, including *subsumed by …* |
 | ![Live pipeline](docs/screenshots/live-pipeline.png) | ![Data seeder](docs/screenshots/data-seeder.png) |
 | **Live pipeline** over SignalR (`benchmark.progress`) | **One-click demo data**: 7.1M rows in 6.4 s |
 
