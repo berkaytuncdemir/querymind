@@ -48,6 +48,8 @@ export interface CandidateScore {
   origins: string;
   sourceQueryIds: string[];
   decision: CandidateDecision;
+  /** Name of the selected index that subsumes this candidate, if any. */
+  subsumedBy: string | null;
   sizeBytes: number;
   readGain: number;
   writePenalty: number;

@@ -149,6 +149,12 @@ function IndexDetails({ candidate, hypoPg }: { candidate: CandidateScore; hypoPg
         <Badge tone={decision.tone}>{decision.label}</Badge>
         <span className="text-xs text-slate-400">{decision.reason}</span>
       </div>
+      {candidate.subsumedBy && (
+        <p className="rounded-lg border border-sky-500/30 bg-sky-500/5 px-3 py-2 text-xs text-sky-200">
+          Subsumed by the selected index <span className="font-mono">{candidate.subsumedBy}</span>: its key columns start with this
+          index's keys and it stores every column this index stores, so building both would only add write and storage cost.
+        </p>
+      )}
       <Section title="DDL">
         <SqlBlock sql={candidate.createIndexSql} />
       </Section>

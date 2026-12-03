@@ -113,4 +113,42 @@ public sealed class IndexingTests
         Assert.Equal(small, unknown);
         Assert.Equal(2, IndexSizeEstimator.Estimate(new[] { "a" }, Table(0, columns)).TotalPages);
     }
+
+    private static IndexCandidate Index(string[] keys, string[]? include = null, RelationName? table = null, SortDirection second = SortDirection.Ascending)
+        => new(table ?? Orders, keys.Select((k, i) => new IndexKeyColumn(k, i == 1 ? second : SortDirection.Ascending)), include);
+
+    [Fact]
+    public void Covering_index_subsumes_the_plain_index_on_its_key()
+    {
+        IndexCandidate covering = Index(["email"], ["country", "id"]);
+        IndexCandidate plain = Index(["email"]);
+
+        Assert.True(covering.Subsumes(plain));
+        Assert.False(plain.Subsumes(covering));
+    }
+
+    [Fact]
+    public void Wider_key_subsumes_its_prefix_and_an_include_that_it_stores_as_a_key()
+    {
+        IndexCandidate wide = Index(["customer_id", "created_at"]);
+
+        Assert.True(wide.Subsumes(Index(["customer_id"])));
+        Assert.True(wide.Subsumes(Index(["customer_id"], ["created_at"])));
+        Assert.False(wide.Subsumes(Index(["customer_id"], ["total"])));
+    }
+
+    [Fact]
+    public void Subsumption_requires_a_matching_leading_prefix_direction_and_table()
+    {
+        Assert.False(Index(["created_at", "customer_id"]).Subsumes(Index(["customer_id"])));
+        Assert.False(Index(["a", "b"], second: SortDirection.Descending).Subsumes(Index(["a", "b"])));
+        Assert.True(Index(["a", "b", "c"], second: SortDirection.Descending).Subsumes(Index(["a", "b"], second: SortDirection.Descending)));
+        Assert.False(Index(["a", "b"]).Subsumes(Index(["a"], table: new RelationName("public", "customers"))));
+    }
+
+    [Fact]
+    public void An_index_does_not_subsume_itself()
+    {
+        Assert.False(Index(["a"], ["b"]).Subsumes(Index(["a"], ["b"])));
+    }
 }

@@ -53,7 +53,10 @@ public sealed class KnapsackIndexSelector : IIndexSelectionStrategy
             }
         }
 
+        // The additive relaxation cannot express "not both": a covering index and the narrower index it subsumes
+        // are both valuable alone. The DP result is made admissible before it is scored.
         List<int> chosen = SolveKnapsack(items, capacity);
+        problem.ResolveSubsumption(chosen);
         ConfigurationEvaluation evaluation = model.Evaluate(chosen);
         var steps = new List<SelectionStep>();
         var running = new List<int>();

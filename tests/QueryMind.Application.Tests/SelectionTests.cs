@@ -229,4 +229,70 @@ public sealed class SelectionTests
         Assert.Throws<QueryMind.Domain.Common.DomainException>(() => new KnapsackIndexSelector(0));
         Assert.Throws<ArgumentException>(() => new IndexSelectionEngine(Array.Empty<IIndexSelectionStrategy>(), new LocalSearchRefiner()));
     }
+
+    /// <summary>
+    /// (a, b) subsumes (a). The narrow index is marginally cheaper for q1, so without the subsumption rule the
+    /// objective would pick both (150.5 &gt; 150) and pay twice for storage and writes.
+    /// </summary>
+    private static (IndexSelectionProblem Problem, int Wide, int Narrow) SubsumptionProblem()
+    {
+        var builder = new SyntheticModel();
+        int wide = builder.AddCandidate(3, insertCost: 0, "a", "b");
+        int narrow = builder.AddCandidate(2, insertCost: 0, "a");
+        builder.AddAccess("q1", 1000, (wide, 100), (narrow, 100.5)).AddAccess("q2", 1000, (wide, 50));
+        WorkloadCostModel model = builder.Build();
+        Assert.Equal(150.5, model.Evaluate(new[] { wide, narrow }).NetBenefit, 6);
+        return (new IndexSelectionProblem(model, 100 * Page), wide, narrow);
+    }
+
+    [Fact]
+    public void Problem_reports_subsumption_conflicts_in_both_directions()
+    {
+        (IndexSelectionProblem problem, int wide, int narrow) = SubsumptionProblem();
+
+        Assert.True(problem.ConflictsWith(narrow, new[] { wide }));
+        Assert.True(problem.ConflictsWith(wide, new[] { narrow }));
+        Assert.False(problem.ConflictsWith(wide, new[] { wide }));
+        Assert.Equal(wide, problem.SubsumedBy(narrow, new[] { wide }));
+        Assert.Null(problem.SubsumedBy(wide, new[] { narrow }));
+    }
+
+    [Fact]
+    public void Every_strategy_selects_the_subsuming_index_alone()
+    {
+        (IndexSelectionProblem problem, int wide, _) = SubsumptionProblem();
+
+        Assert.Equal(new[] { wide }, new GreedyIndexSelector().Solve(problem).Evaluation.Selected);
+        Assert.Equal(new[] { wide }, new KnapsackIndexSelector().Solve(problem).Evaluation.Selected);
+        IndexSelectionOutcome outcome = new IndexSelectionEngine(new IIndexSelectionStrategy[] { new GreedyIndexSelector(), new KnapsackIndexSelector() }, new LocalSearchRefiner()).Run(problem);
+        Assert.All(outcome.Alternatives, a => Assert.Equal(new[] { wide }, a.Evaluation.Selected));
+        Assert.Equal(150, outcome.Best.Evaluation.NetBenefit, 6);
+    }
+
+    [Fact]
+    public void Local_search_repairs_a_start_that_holds_a_subsumed_pair()
+    {
+        (IndexSelectionProblem problem, int wide, int narrow) = SubsumptionProblem();
+        var start = new SelectionResult("manual", problem.Model.Evaluate(new[] { wide, narrow }), Array.Empty<SelectionStep>());
+
+        SelectionResult refined = new LocalSearchRefiner().Refine(problem, start);
+
+        Assert.Equal(new[] { wide }, refined.Evaluation.Selected);
+        SelectionStep step = Assert.Single(refined.Steps);
+        Assert.Equal((SelectionAction.Removed, narrow, "subsumption"), (step.Action, step.CandidateIndex, step.Phase));
+    }
+
+    [Fact]
+    public void Resolution_keeps_the_narrow_index_when_the_wide_one_is_worth_less()
+    {
+        var builder = new SyntheticModel();
+        int wide = builder.AddCandidate(3, insertCost: 0, "a", "b");
+        int narrow = builder.AddCandidate(2, insertCost: 0, "a");
+        builder.AddAccess("q1", 1000, (wide, 10), (narrow, 90));
+        var problem = new IndexSelectionProblem(builder.Build(), 100 * Page);
+        var selected = new List<int> { wide, narrow };
+
+        Assert.Equal(new[] { wide }, problem.ResolveSubsumption(selected));
+        Assert.Equal(new[] { narrow }, selected);
+    }
 }

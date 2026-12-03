@@ -63,7 +63,10 @@ public enum CandidateDecision
     /// <summary>Worth building, but it does not fit into the remaining storage budget.</summary>
     RejectedBudget,
 
-    /// <summary>Worth building alone, but the selected indexes already capture its benefit.</summary>
+    /// <summary>
+    /// Worth building alone, but the selected indexes already capture its benefit, typically because a selected
+    /// index subsumes it (see <see cref="CandidateScore.SubsumedBy"/>).
+    /// </summary>
     RejectedRedundant,
 }
 
@@ -71,6 +74,9 @@ public enum CandidateDecision
 public sealed record CandidateScore(CandidateProfile Profile, double ReadGain, double WritePenalty, bool Selected)
 {
     public CandidateDecision Decision { get; init; } = Selected ? CandidateDecision.Selected : CandidateDecision.RejectedRedundant;
+
+    /// <summary>The selected index that subsumes this candidate (keys as a prefix, all stored columns covered), if any.</summary>
+    public IndexCandidate? SubsumedBy { get; init; }
 
     public double NetBenefit => ReadGain - WritePenalty;
 
@@ -136,7 +142,7 @@ public sealed class IndexAdvisor
         _detector = detector ?? throw new ArgumentNullException(nameof(detector));
     }
 
-    internal static CandidateDecision Decide(bool selected, ConfigurationEvaluation alone, bool exceedsRemainingBudget)
+    internal static CandidateDecision Decide(bool selected, ConfigurationEvaluation alone, bool exceedsRemainingBudget, bool subsumedBySelected = false)
     {
         if (selected)
         {
@@ -151,6 +157,11 @@ public sealed class IndexAdvisor
         if (alone.NetBenefit <= 0)
         {
             return CandidateDecision.RejectedWritePenalty;
+        }
+
+        if (subsumedBySelected)
+        {
+            return CandidateDecision.RejectedRedundant;
         }
 
         return exceedsRemainingBudget ? CandidateDecision.RejectedBudget : CandidateDecision.RejectedRedundant;
@@ -187,9 +198,11 @@ public sealed class IndexAdvisor
             {
                 ConfigurationEvaluation alone = model.Evaluate(new[] { c.Index });
                 bool isSelected = selected.Contains(c.Index);
+                int? subsumer = isSelected ? null : problem.SubsumedBy(c.Index, best.Selected);
                 return new CandidateScore(c, alone.ReadGain, alone.WritePenalty, isSelected)
                 {
-                    Decision = Decide(isSelected, alone, best.SizeBytes + c.SizeBytes > options.StorageBudgetBytes),
+                    Decision = Decide(isSelected, alone, best.SizeBytes + c.SizeBytes > options.StorageBudgetBytes, subsumer is not null),
+                    SubsumedBy = subsumer is { } s ? model.Candidates[s].Candidate : null,
                 };
             })
             .OrderByDescending(s => s.NetBenefit)

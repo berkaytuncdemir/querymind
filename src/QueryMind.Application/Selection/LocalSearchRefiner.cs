@@ -4,6 +4,8 @@ namespace QueryMind.Application.Selection;
 /// Hill climbing on the true objective: drop indexes whose removal helps (e.g. a narrower index made
 /// redundant by a wider one, or an index whose HOT-breaking penalty outweighs its gain), add any index that
 /// still fits with positive marginal benefit, and try 1-for-1 swaps. Terminates at a local optimum.
+/// A start configuration that violates the index subsumption rule is repaired first, and no move re-introduces a
+/// subsuming pair.
 /// </summary>
 public sealed class LocalSearchRefiner
 {
@@ -24,6 +26,12 @@ public sealed class LocalSearchRefiner
         var steps = new List<SelectionStep>(start.Steps);
         var selected = new List<int>(start.Evaluation.Selected);
         ConfigurationEvaluation current = start.Evaluation;
+        foreach (int dropped in problem.ResolveSubsumption(selected))
+        {
+            ConfigurationEvaluation after = model.Evaluate(selected);
+            steps.Add(new SelectionStep(steps.Count + 1, SelectionAction.Removed, dropped, null, after.NetBenefit - current.NetBenefit, after.NetBenefit, after.SizeBytes, "subsumption"));
+            current = after;
+        }
 
         for (int iteration = 0; iteration < MaxIterations; iteration++)
         {
@@ -80,7 +88,9 @@ public sealed class LocalSearchRefiner
         double bestNet = current.NetBenefit + Epsilon;
         foreach (CandidateProfile candidate in problem.Model.Candidates)
         {
-            if (selected.Contains(candidate.Index) || current.SizeBytes + candidate.SizeBytes > problem.StorageBudgetBytes)
+            if (selected.Contains(candidate.Index)
+                || current.SizeBytes + candidate.SizeBytes > problem.StorageBudgetBytes
+                || problem.ConflictsWith(candidate.Index, selected))
             {
                 continue;
             }
@@ -105,7 +115,9 @@ public sealed class LocalSearchRefiner
             long sizeWithout = current.SizeBytes - problem.Model.Candidates[outgoing].SizeBytes;
             foreach (CandidateProfile incoming in problem.Model.Candidates)
             {
-                if (selected.Contains(incoming.Index) || sizeWithout + incoming.SizeBytes > problem.StorageBudgetBytes)
+                if (selected.Contains(incoming.Index)
+                    || sizeWithout + incoming.SizeBytes > problem.StorageBudgetBytes
+                    || problem.ConflictsWith(incoming.Index, selected.Where(i => i != outgoing)))
                 {
                     continue;
                 }

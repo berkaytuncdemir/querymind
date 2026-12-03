@@ -191,5 +191,26 @@ public sealed class IndexAdvisorTests : IDisposable
         Assert.Equal(CandidateDecision.RejectedWritePenalty, IndexAdvisor.Decide(false, Alone(10, 20), exceedsRemainingBudget: true));
         Assert.Equal(CandidateDecision.RejectedBudget, IndexAdvisor.Decide(false, Alone(20, 10), exceedsRemainingBudget: true));
         Assert.Equal(CandidateDecision.RejectedRedundant, IndexAdvisor.Decide(false, Alone(20, 10), exceedsRemainingBudget: false));
+        Assert.Equal(CandidateDecision.RejectedRedundant, IndexAdvisor.Decide(false, Alone(20, 10), exceedsRemainingBudget: true, subsumedBySelected: true));
+        Assert.Equal(CandidateDecision.RejectedWritePenalty, IndexAdvisor.Decide(false, Alone(10, 20), exceedsRemainingBudget: false, subsumedBySelected: true));
+    }
+
+    [Fact]
+    public void Recommendations_never_contain_an_index_subsumed_by_another()
+    {
+        IndexAdvisorReport report = Recommend(Workload(auditLookupFrequency: 1_000, auditInsertFrequency: 1_000), 512 * MiB);
+
+        foreach (IndexRecommendation a in report.Recommendations)
+        {
+            Assert.DoesNotContain(report.Recommendations, b => a.Candidate.Subsumes(b.Candidate));
+        }
+
+        Assert.All(report.CandidateScores.Where(s => s.SubsumedBy is not null), s =>
+        {
+            Assert.False(s.Selected);
+            Assert.True(s.SubsumedBy!.Subsumes(s.Profile.Candidate));
+            Assert.Contains(report.Recommendations, r => r.Candidate.Equals(s.SubsumedBy));
+            Assert.True(s.Decision is CandidateDecision.RejectedRedundant or CandidateDecision.RejectedWritePenalty or CandidateDecision.RejectedNoReadGain);
+        });
     }
 }

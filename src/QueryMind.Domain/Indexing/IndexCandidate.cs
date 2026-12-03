@@ -99,6 +99,35 @@ public sealed class IndexCandidate : IEquatable<IndexCandidate>
         return true;
     }
 
+    /// <summary>
+    /// Index subsumption: true when this index can serve every access <paramref name="other"/> can, so building both
+    /// only adds write and storage cost. That holds when both are on the same table, the key columns of
+    /// <paramref name="other"/> (with their directions) are a leading prefix of this index's keys, and every column
+    /// <paramref name="other"/> stores (keys and INCLUDE) is stored here too. Examples: <c>(a) INCLUDE (b)</c> and
+    /// <c>(a, b)</c> both subsume <c>(a)</c>; <c>(a, b)</c> subsumes <c>(a) INCLUDE (b)</c>; <c>(b, a)</c> subsumes
+    /// neither, because <c>a</c> is not its leading key. An index never subsumes itself.
+    /// </summary>
+    public bool Subsumes(IndexCandidate other)
+    {
+        ArgumentNullException.ThrowIfNull(other);
+        if (Equals(other) || !Relation.Equals(other.Relation) || other.KeyColumns.Count > KeyColumns.Count)
+        {
+            return false;
+        }
+
+        // Both sides are normalised to an ascending first key, so a matching prefix must match direction for direction.
+        for (int i = 0; i < other.KeyColumns.Count; i++)
+        {
+            if (!string.Equals(KeyColumns[i].Column, other.KeyColumns[i].Column, StringComparison.Ordinal)
+                || KeyColumns[i].Direction != other.KeyColumns[i].Direction)
+            {
+                return false;
+            }
+        }
+
+        return Covers(other.IncludeColumns);
+    }
+
     public string ToCreateIndexSql(bool concurrently = false)
     {
         var sql = new StringBuilder("CREATE INDEX ");

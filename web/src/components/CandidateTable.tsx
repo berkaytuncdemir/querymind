@@ -105,7 +105,7 @@ export function CandidateTable({ candidates, selectedIndex, onSelect }: Props) {
                     </td>
                     <td className="px-4 py-2 text-right font-mono text-slate-300">{(c.sizeBytes / MB).toFixed(1)}</td>
                     <td className="px-4 py-2">
-                      <Badge tone={decision.tone} title={decision.reason}>
+                      <Badge tone={decision.tone} title={c.subsumedBy ? `Subsumed by ${c.subsumedBy}` : decision.reason}>
                         {decision.label}
                       </Badge>
                     </td>

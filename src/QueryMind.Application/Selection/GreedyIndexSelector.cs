@@ -5,6 +5,7 @@ namespace QueryMind.Application.Selection;
 /// (re-evaluated against the current configuration, so substitutes and HOT interactions are respected)
 /// until nothing positive fits. As in the classic knapsack 1/2-approximation, the result is compared with the
 /// best single candidate, which protects against a large, very valuable index being crowded out by small ones.
+/// A candidate that subsumes, or is subsumed by, an already selected index is never added.
 /// </summary>
 public sealed class GreedyIndexSelector : IIndexSelectionStrategy
 {
@@ -29,7 +30,9 @@ public sealed class GreedyIndexSelector : IIndexSelectionStrategy
             ConfigurationEvaluation? bestEvaluation = null;
             foreach (CandidateProfile candidate in model.Candidates)
             {
-                if (selected.Contains(candidate.Index) || current.SizeBytes + candidate.SizeBytes > problem.StorageBudgetBytes)
+                if (selected.Contains(candidate.Index)
+                    || current.SizeBytes + candidate.SizeBytes > problem.StorageBudgetBytes
+                    || problem.ConflictsWith(candidate.Index, selected))
                 {
                     continue;
                 }

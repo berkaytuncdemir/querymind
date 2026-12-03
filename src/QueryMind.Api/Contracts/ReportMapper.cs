@@ -41,6 +41,7 @@ public static class ReportMapper
                 origins = s.Profile.Origins.ToString(),
                 sourceQueryIds = s.Profile.SourceQueryIds,
                 decision = s.Decision,
+                subsumedBy = s.SubsumedBy?.Name,
                 sizeBytes = s.Profile.SizeBytes,
                 s.ReadGain,
                 s.WritePenalty,
