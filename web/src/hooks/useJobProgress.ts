@@ -19,7 +19,7 @@ export interface JobProgress {
   reset: () => void;
 }
 
-const EVENTS = ['benchmark.progress', 'simulation.progress', 'job.completed', 'job.failed'] as const;
+const EVENTS = ['benchmark.progress', 'simulation.progress', 'seed.progress', 'job.completed', 'job.failed'] as const;
 
 /**
  * Live job progress over the SignalR hub (/hubs/progress). The connection is authenticated with the session JWT

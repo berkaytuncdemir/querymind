@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ApiError } from './api/client';
 import { useSession } from './api/session';
 import type { BenchmarkReport, CandidateScore, DatabaseStatus, LiveAdvisorResponse, WorkloadQuery } from './api/types';
+import { BenchmarkCharts } from './components/BenchmarkCharts';
 import { CandidateTable } from './components/CandidateTable';
 import { ExplainDrawer, type DrawerTarget } from './components/ExplainDrawer';
 import { JobProgressPanel } from './components/JobProgressPanel';
@@ -41,6 +42,9 @@ export function App() {
   const [selectedIndex, setSelectedIndex] = useState<string | null>(null);
   const [drawer, setDrawer] = useState<DrawerTarget | null>(null);
   const [databases, setDatabases] = useState<DatabaseStatus[]>([]);
+  const [datasetSeeded, setDatasetSeeded] = useState<boolean | null>(null);
+  const [seeding, setSeeding] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isConnected) return undefined;
@@ -52,6 +56,14 @@ export function App() {
       })
       .catch(() => {
         if (active) setDatabases([]);
+      });
+    client
+      .seedStatus()
+      .then((status) => {
+        if (active) setDatasetSeeded(status.seeded);
+      })
+      .catch(() => {
+        if (active) setDatasetSeeded(null);
       });
     return () => {
       active = false;
@@ -110,6 +122,31 @@ export function App() {
     }
   };
 
+  const seedDataset = async () => {
+    setSeeding(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const job = await client.startSeed(1);
+      const final = await progress.track(job.id);
+      if (final.state !== 'Succeeded' || !final.reportId) {
+        throw new Error(final.error ?? `Seeding ${final.state.toLowerCase()}.`);
+      }
+
+      const { report } = await client.seedReport(final.reportId);
+      setDatasetSeeded(true);
+      setAnalysis(null);
+      setBenchmark(null);
+      setNotice(
+        `Demo dataset loaded: ${report.totalRows.toLocaleString('en-US')} rows into ${String(report.databases.length)} database(s) in ${(report.durationMs / 1000).toFixed(1)} s (${Math.round(report.rowsPerSecond).toLocaleString('en-US')} rows/s, binary COPY).`,
+      );
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setSeeding(false);
+    }
+  };
+
   const cancel = () => {
     const job = progress.job;
     if (!job) return;
@@ -154,6 +191,9 @@ export function App() {
             disabled={!isConnected}
             analyzing={analyzing}
             benchmarking={benchmarking}
+            seeding={seeding}
+            datasetSeeded={datasetSeeded}
+            onSeed={() => void seedDataset()}
             onQueriesChange={changeQueries}
             onSettingsChange={setSettings}
             onTemplate={applyTemplate}
@@ -168,6 +208,11 @@ export function App() {
             </div>
           )}
           {error && <ErrorNote message={error} />}
+          {notice && (
+            <div role="status" className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
+              {notice}
+            </div>
+          )}
           <JobProgressPanel job={progress.job} events={progress.events} onCancel={cancel} />
           <SummaryStrip analysis={analysis} benchmark={benchmark} />
           <div className="h-[560px]">
@@ -179,6 +224,7 @@ export function App() {
             />
           </div>
           <CandidateTable candidates={candidates} selectedIndex={selectedIndex} onSelect={showCandidate} />
+          <BenchmarkCharts benchmark={benchmark} candidates={candidates} />
         </div>
       </main>
       <ExplainDrawer target={drawer} onClose={closeDrawer} />

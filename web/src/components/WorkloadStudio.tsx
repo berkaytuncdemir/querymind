@@ -1,4 +1,4 @@
-import { FlaskConical, Gauge, LayoutTemplate, Play, Plus, Trash2, Zap } from 'lucide-react';
+import { DatabaseZap, FlaskConical, Gauge, LayoutTemplate, Play, Plus, Trash2, Zap } from 'lucide-react';
 import type { WorkloadQuery } from '../api/types';
 import { TEMPLATES, type WorkloadTemplate } from '../data/templates';
 import { statementKind, type StatementKind } from '../lib/sql';
@@ -25,6 +25,9 @@ interface Props {
   disabled: boolean;
   analyzing: boolean;
   benchmarking: boolean;
+  seeding: boolean;
+  datasetSeeded: boolean | null;
+  onSeed: () => void;
   onQueriesChange: (queries: WorkloadQuery[]) => void;
   onSettingsChange: (settings: StudioSettings) => void;
   onTemplate: (template: WorkloadTemplate) => void;
@@ -51,9 +54,26 @@ export function WorkloadStudio(props: Props) {
     <Panel title="Workload Studio" icon={<FlaskConical className="h-4 w-4 text-cyan-400" />} className="h-full">
       <div className="flex h-full flex-col">
         <div className="space-y-2 border-b border-surface-700 px-4 py-3">
-          <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-            <LayoutTemplate className="h-3.5 w-3.5" /> Templates
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+              <LayoutTemplate className="h-3.5 w-3.5" /> Templates
+            </div>
+            <button
+              type="button"
+              disabled={props.disabled || props.seeding}
+              onClick={props.onSeed}
+              title="Drops and reloads the demo tables (customers, products, orders, order_items, event_log) in the target and shadow databases with binary COPY."
+              className="flex items-center gap-1 rounded-md border border-surface-600 px-2 py-0.5 text-[11px] text-slate-300 transition-colors hover:border-cyan-500/60 hover:text-cyan-200 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <DatabaseZap className="h-3 w-3" />
+              {props.seeding ? 'Loading…' : props.datasetSeeded ? 'Reload demo data' : 'Load demo data (3.5M rows)'}
+            </button>
           </div>
+          {props.datasetSeeded === false && !props.disabled && (
+            <p className="rounded-md border border-amber-500/30 bg-amber-500/5 px-2 py-1.5 text-[11px] text-amber-200">
+              The target database has no demo tables yet. Load the demo dataset before running a template.
+            </p>
+          )}
           <div className="grid gap-1.5">
             {TEMPLATES.map((template) => (
               <button

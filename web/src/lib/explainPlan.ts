@@ -87,7 +87,7 @@ export function parseExplain(input: unknown): ParsedPlan {
   }
 
   const nodes: PlanTreeNode[] = [];
-  const root = build(top.Plan, 0, nodes, '0');
+  const root = build(top.Plan, 0, nodes, '0', false);
   return {
     root,
     nodes,
@@ -97,13 +97,15 @@ export function parseExplain(input: unknown): ParsedPlan {
   };
 }
 
-function build(raw: JsonObject, depth: number, nodes: PlanTreeNode[], id: string): PlanTreeNode {
+function build(raw: JsonObject, depth: number, nodes: PlanTreeNode[], id: string, underGather: boolean): PlanTreeNode {
   const actualLoops = num(raw, 'Actual Loops');
   const actualRowsPerLoop = num(raw, 'Actual Rows');
   const actualTotal = num(raw, 'Actual Total Time');
   const executed = actualLoops !== null && actualLoops > 0;
   const loops = executed ? actualLoops : 1;
-  const inclusive = executed && actualTotal !== null ? actualTotal * loops : null;
+  // Below a Gather, the loops are the leader and workers running concurrently: wall time is the per-loop average,
+  // not the sum. Elsewhere (e.g. the inner side of a nested loop) loops run one after another.
+  const inclusive = executed && actualTotal !== null ? actualTotal * (underGather ? 1 : loops) : null;
   const planRows = num(raw, 'Plan Rows') ?? 0;
 
   const node: PlanTreeNode = {
@@ -135,7 +137,8 @@ function build(raw: JsonObject, depth: number, nodes: PlanTreeNode[], id: string
   nodes.push(node);
 
   const children = Array.isArray(raw.Plans) ? raw.Plans.filter(isObject) : [];
-  node.children = children.map((child, index) => build(child, depth + 1, nodes, `${id}.${index}`));
+  const gathers = node.nodeType === 'Gather' || node.nodeType === 'Gather Merge';
+  node.children = children.map((child, index) => build(child, depth + 1, nodes, `${id}.${index}`, underGather || gathers));
   if (inclusive !== null) {
     // Parallel workers overlap with their parent, so the subtraction is clamped at zero.
     const childTime = node.children.reduce((sum, child) => sum + (child.inclusiveTimeMs ?? 0), 0);

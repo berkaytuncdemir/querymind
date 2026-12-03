@@ -18,8 +18,17 @@ export default defineConfig(({ mode }) => {
     },
     build: {
       sourcemap: true,
-      chunkSizeWarningLimit: 900,
+      chunkSizeWarningLimit: 600,
       rollupOptions: {
+        output: {
+          // Long-lived vendor chunks: app changes do not invalidate the heavy libraries' cache entries.
+          manualChunks: {
+            react: ['react', 'react-dom'],
+            flow: ['@xyflow/react'],
+            charts: ['recharts'],
+            signalr: ['@microsoft/signalr'],
+          },
+        },
         onwarn(warning, warn) {
           // @microsoft/signalr ships /*#__PURE__*/ annotations Rollup cannot place; harmless and not ours to fix.
           if (warning.code === 'INVALID_ANNOTATION' && warning.id?.includes('node_modules')) return;

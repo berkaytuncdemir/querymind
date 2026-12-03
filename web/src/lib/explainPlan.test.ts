@@ -81,6 +81,37 @@ describe('parseExplain', () => {
   });
 });
 
+describe('parallel plans', () => {
+  it('does not multiply worker loops into wall-clock time below a Gather', () => {
+    const plan = parseExplain({
+      Plan: {
+        'Node Type': 'Gather Merge',
+        'Actual Rows': 20,
+        'Actual Loops': 1,
+        'Actual Total Time': 19,
+        Plans: [{ 'Node Type': 'Seq Scan', 'Actual Rows': 10, 'Actual Loops': 3, 'Actual Total Time': 15.4 }],
+      },
+    });
+
+    expect(plan.nodes[1]?.inclusiveTimeMs).toBeCloseTo(15.4);
+    expect(plan.root.exclusiveTimeMs).toBeCloseTo(3.6);
+  });
+
+  it('still multiplies loops of a nested-loop inner side', () => {
+    const plan = parseExplain({
+      Plan: {
+        'Node Type': 'Nested Loop',
+        'Actual Rows': 100,
+        'Actual Loops': 1,
+        'Actual Total Time': 5,
+        Plans: [{ 'Node Type': 'Index Scan', 'Actual Rows': 1, 'Actual Loops': 100, 'Actual Total Time': 0.02 }],
+      },
+    });
+
+    expect(plan.nodes[1]?.inclusiveTimeMs).toBeCloseTo(2);
+  });
+});
+
 describe('estimateSeverity', () => {
   it('flags 10x as warning and 100x as critical once rows are significant', () => {
     const plan = parseExplain(analyzed);

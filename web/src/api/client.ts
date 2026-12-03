@@ -1,6 +1,8 @@
 import type {
   BenchmarkReport,
   DatabaseStatus,
+  DemoSeedReport,
+  SeedStatus,
   IndexShape,
   IssuedToken,
   JobSnapshot,
@@ -81,6 +83,19 @@ export class QueryMindClient {
 
   databaseStatus(): Promise<DatabaseStatus[]> {
     return this.request<DatabaseStatus[]>('GET', '/api/v1/database/status');
+  }
+
+  seedStatus(): Promise<SeedStatus> {
+    return this.request<SeedStatus>('GET', '/api/v1/database/seed');
+  }
+
+  /** Loads the demo dataset (binary COPY) as a background job; progress arrives as `seed.progress`. */
+  startSeed(scale = 1): Promise<JobSnapshot> {
+    return this.request<JobSnapshot>('POST', '/api/v1/database/seed', { scale, replace: true, includeShadow: true });
+  }
+
+  seedReport(id: string): Promise<StoredReportEnvelope<DemoSeedReport>> {
+    return this.request<StoredReportEnvelope<DemoSeedReport>>('GET', `/api/v1/reports/${encodeURIComponent(id)}`);
   }
 
   liveAdvisor(queries: WorkloadQuery[], settings: AnalysisSettings): Promise<LiveAdvisorResponse> {

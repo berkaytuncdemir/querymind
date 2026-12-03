@@ -195,7 +195,7 @@ export type JobState = 'Queued' | 'Running' | 'Succeeded' | 'Failed' | 'Cancelle
 
 export interface JobSnapshot {
   id: string;
-  kind: 'WhatIfSimulation' | 'ShadowBenchmark';
+  kind: 'WhatIfSimulation' | 'ShadowBenchmark' | 'DataSeed';
   state: JobState;
   percent: number;
   stage: string;
@@ -243,4 +243,27 @@ export interface DatabaseStatus {
   serverVersion: string | null;
   hypoPgVersion: string | null;
   error: string | null;
+}
+
+export interface SeedStatus {
+  seeded: boolean;
+  tables: string[];
+}
+
+export interface SeededDatabase {
+  role: string;
+  database: string;
+  tables: { table: string; rows: number }[];
+  copyMs: number;
+  totalMs: number;
+  totalRows: number;
+}
+
+export interface DemoSeedReport {
+  scale: number;
+  randomSeed: number;
+  databases: SeededDatabase[];
+  durationMs: number;
+  totalRows: number;
+  rowsPerSecond: number;
 }
