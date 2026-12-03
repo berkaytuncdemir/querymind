@@ -1,11 +1,10 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
-using Microsoft.AspNetCore.Mvc.Testing;
 
 namespace QueryMind.Api.Tests;
 
-public sealed class ApiTests : IClassFixture<WebApplicationFactory<Program>>
+public sealed class ApiTests : IClassFixture<QueryMindApiFactory>
 {
     private const string SeqScanPlan = """
         [{"Plan": {"Node Type": "Seq Scan", "Relation Name": "orders", "Alias": "orders",
@@ -16,9 +15,9 @@ public sealed class ApiTests : IClassFixture<WebApplicationFactory<Program>>
           "Planning Time": 0.15, "Triggers": [], "Execution Time": 61.5}]
         """;
 
-    private readonly WebApplicationFactory<Program> _factory;
+    private readonly QueryMindApiFactory _factory;
 
-    public ApiTests(WebApplicationFactory<Program> factory)
+    public ApiTests(QueryMindApiFactory factory)
     {
         _factory = factory;
     }
@@ -26,7 +25,7 @@ public sealed class ApiTests : IClassFixture<WebApplicationFactory<Program>>
     [Fact]
     public async Task Health_endpoint_reports_ok()
     {
-        using HttpClient client = _factory.CreateClient();
+        using HttpClient client = _factory.CreateAuthenticatedClient();
 
         using HttpResponseMessage response = await client.GetAsync(new Uri("/health", UriKind.Relative));
 
@@ -37,7 +36,7 @@ public sealed class ApiTests : IClassFixture<WebApplicationFactory<Program>>
     [Fact]
     public async Task Analyze_returns_graph_and_findings()
     {
-        using HttpClient client = _factory.CreateClient();
+        using HttpClient client = _factory.CreateAuthenticatedClient();
 
         using HttpResponseMessage response = await client.PostAsJsonAsync(new Uri("/api/v1/plans/analyze", UriKind.Relative), new { explainJson = SeqScanPlan });
 
@@ -55,7 +54,7 @@ public sealed class ApiTests : IClassFixture<WebApplicationFactory<Program>>
     [InlineData("")]
     public async Task Analyze_rejects_invalid_plans_with_problem_details(string explain)
     {
-        using HttpClient client = _factory.CreateClient();
+        using HttpClient client = _factory.CreateAuthenticatedClient();
 
         using HttpResponseMessage response = await client.PostAsJsonAsync(new Uri("/api/v1/plans/analyze", UriKind.Relative), new { explainJson = explain });
 
@@ -66,7 +65,7 @@ public sealed class ApiTests : IClassFixture<WebApplicationFactory<Program>>
     [Fact]
     public async Task Recommend_returns_ranked_indexes()
     {
-        using HttpClient client = _factory.CreateClient();
+        using HttpClient client = _factory.CreateAuthenticatedClient();
         var request = new
         {
             queries = new[]
@@ -100,7 +99,7 @@ public sealed class ApiTests : IClassFixture<WebApplicationFactory<Program>>
     [Fact]
     public async Task Recommend_rejects_invalid_workloads()
     {
-        using HttpClient client = _factory.CreateClient();
+        using HttpClient client = _factory.CreateAuthenticatedClient();
         var request = new
         {
             queries = new[] { new { id = "bad", sql = "DROP TABLE orders", frequency = 1.0 } },

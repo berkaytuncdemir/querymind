@@ -482,3 +482,8 @@ $RECYCLE.BIN/
 
 # Vim temporary swap files
 *.swp
+
+# QueryMind runtime data
+*.db
+*.db-shm
+*.db-wal

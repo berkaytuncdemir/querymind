@@ -6,4 +6,7 @@
     <ProjectReference Include="..\QueryMind.Application\QueryMind.Application.csproj" />
     <ProjectReference Include="..\QueryMind.Infrastructure\QueryMind.Infrastructure.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" />
+  </ItemGroup>
 </Project>

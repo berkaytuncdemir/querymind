@@ -7,9 +7,10 @@ QueryMind is not an LLM wrapper. Its core is a deterministic engine that parses 
 cost model to run *what-if* index simulations, and selects the index set that maximises
 **read gain − write amplification penalty** for a whole workload under a storage budget.
 
-> Status: **Phase 1 complete** — Domain + Application core, 272 passing tests, zero warnings.
-> Phase 2 adds PostgreSQL 16 + HypoPG, the shadow benchmark runner and the AI explanation layer;
-> Phase 3 the React dashboard; Phase 4 benchmarks, TPC-H-like seeder and CI.
+> Status: **Phase 2 complete** — PostgreSQL 16 + HypoPG what-if simulation, shadow benchmark validation,
+> hybrid AI explanations, secured REST + SignalR API. 347 passing tests (including end-to-end tests against a
+> real PostgreSQL 16 + HypoPG server), zero warnings.
+> Phase 3 adds the React dashboard; Phase 4 benchmarks, TPC-H-like seeder and CI.
 
 ## Solution layout
 
@@ -33,12 +34,24 @@ QueryMind.sln
 │   │   ├── Selection               # WorkloadCostModel, Greedy, Knapsack DP, LocalSearchRefiner, engine
 │   │   ├── Workloads               # WorkloadBuilder (SQL + EXPLAIN → Workload)
 │   │   └── Advisor                 # IndexAdvisor (end-to-end pipeline, explainable report)
-│   ├── QueryMind.Infrastructure    # Phase 2: Npgsql/HypoPG, shadow benchmark, SQLite history
-│   └── QueryMind.Api               # Minimal API: /health, /api/v1/plans/analyze, /api/v1/advisor/recommend
+│   │   ├── Explanations            # RuleBasedPlanAnalyzer, SqlRewriteAdvisor, IPlanExplanationProvider
+│   │   ├── Simulation / Benchmarking # IWhatIfSimulator, IShadowBenchmarkRunner contracts + reports
+│   │   └── Live                    # LiveWorkloadAdvisor (capture plans + stats → advise → verify)
+│   ├── QueryMind.Infrastructure
+│   │   ├── Postgres                # Npgsql data sources (target/shadow), EXPLAIN capture, pg_stats reader
+│   │   ├── HypoPg                  # HypoPgWhatIfSimulator
+│   │   ├── Benchmarking            # ShadowBenchmarkRunner
+│   │   ├── Ai                      # Anthropic SDK + OpenAI clients, hybrid provider, grounded prompt
+│   │   └── Persistence             # SqliteReportStore (report history)
+│   └── QueryMind.Api               # Controllers, SignalR hub, background jobs, API key/JWT, rate limiting
+├── docker/postgres                 # postgres:16 + postgresql-16-hypopg image, target_db + shadow_db init
+├── scripts/clone-target-to-shadow.sh
 └── tests
     ├── QueryMind.Domain.Tests
     ├── QueryMind.Application.Tests # realistic PG16 EXPLAIN fixtures under Fixtures/
-    └── QueryMind.Api.Tests         # WebApplicationFactory integration tests
+    ├── QueryMind.Infrastructure.Tests # LLM clients (stubbed HTTP), hybrid fallback, SQLite store, options
+    ├── QueryMind.Api.Tests         # WebApplicationFactory: auth, rate limits, jobs, problem details
+    └── QueryMind.IntegrationTests  # real PostgreSQL 16 + HypoPG: simulator, shadow benchmark, API + SignalR E2E
 ```
 
 ## Pipeline
@@ -84,11 +97,90 @@ On a workload with a hot `orders` lookup, a top-N `ORDER BY created_at DESC LIMI
   `status` would break HOT updates for every `UPDATE`;
 * `audit_log(actor_id)` is rejected while inserts dominate, and recommended once lookups dominate.
 
+## Phase 2: validating recommendations against PostgreSQL
+
+```
+             ┌──────────── target_db (read-only + HypoPG) ────────────┐
+ SQL ──► EXPLAIN (VERBOSE, FORMAT JSON) ──► pg_class/pg_stats/pg_index ──► IndexAdvisor
+                                                                            │ best set
+             HypoPG: hypopg_create_index → EXPLAIN → hypopg_reset  ◄────────┤ (what-if)
+                                                                            │
+             ┌──────────── shadow_db (isolated copy) ─────────────────┐     │
+             EXPLAIN (ANALYZE, BUFFERS) ×N → CREATE INDEX → ×N → DROP INDEX ◄┘ (shadow benchmark)
+```
+
+* **What-if simulator** (`HypoPgWhatIfSimulator`): one dedicated connection (hypothetical indexes are backend
+  local), `hypopg_reset()` before and in `finally`; baseline plans, plans with all candidates, plus an isolated
+  pass per candidate. Reports planner cost per query, which hypothetical index the planner picked, HypoPG's size
+  estimate and the number of hypothetical indexes left (always 0). Parameterised statements (`$1`) are planned
+  generically via `PREPARE` + `plan_cache_mode = force_generic_plan`.
+* **Shadow benchmark** (`ShadowBenchmarkRunner`): validates every statement first, measures warm-up + N runs of
+  `EXPLAIN (ANALYZE, BUFFERS)` (median time, shared hit/read blocks), builds the indexes for real
+  (`pg_relation_size`, build time), measures again and drops every index it created — also on failure or
+  cancellation. Writes run inside rolled-back transactions; pre-existing indexes are measured but never dropped.
+* **Hybrid explanations**: `RuleBasedPlanAnalyzer` turns findings and cost shares (Seq Scan, row misestimates,
+  expensive Sort / Hash Join, spills…) into root causes and proposes rewrites (NOT IN → NOT EXISTS, sargable date
+  ranges, keyset pagination, explicit columns, expression / trigram indexes). With an Anthropic key the official
+  Anthropic .NET SDK (`claude-opus-5-5`, structured JSON output) is used, with an OpenAI key Chat Completions with a
+  strict JSON schema; any failure, timeout or refusal falls back to the deterministic result.
+
+### Measured on a 1M-row `orders` table (local PostgreSQL 16.15 + HypoPG 1.4.0)
+
+`POST /api/v1/benchmarks` with no explicit indexes lets the advisor pick the set and benchmarks it on `shadow_db`
+(5 measured runs + 1 warm-up):
+
+| Query | Before (median) | After (median) | Shared blocks | Index used |
+|---|---:|---:|---:|---|
+| `WHERE customer_id = 4242` | 15.18 ms | 0.018 ms | 7 875 → 4 | `orders(customer_id) INCLUDE (id, total)` |
+| `WHERE status = 'paid' ORDER BY created_at DESC LIMIT 20` | 26.49 ms | 0.014 ms | 7 989 → 4 | `orders(status, created_at DESC) INCLUDE (id, total)` |
+| `INSERT …` | 0.027 ms | 0.019 ms | 3 → 9 | – |
+
+Frequency-weighted workload time dropped by **99.9 %**; the two indexes took 92.5 MB and 1.1 s to build and were
+dropped afterwards. The HypoPG verification of the same workload predicted a 99.9 % planner-cost reduction.
+
+## API
+
+All endpoints except `/health` and `POST /api/v1/auth/token` require `X-Api-Key` or `Authorization: Bearer <jwt>`.
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/api/v1/auth/token` | Exchange an API key for a JWT |
+| POST | `/api/v1/plans/analyze` | EXPLAIN JSON → plan graph + findings |
+| POST | `/api/v1/plans/capture` | Capture a plan from `target_db` (ANALYZE only for SELECT) |
+| POST | `/api/v1/plans/explain` | Root causes + rewrites (LLM or rule-based) |
+| POST | `/api/v1/advisor/recommend` | Offline advisor (caller-supplied plans + statistics) |
+| POST | `/api/v1/advisor/live` | Live advisor on `target_db`, verified with HypoPG |
+| POST | `/api/v1/simulations` | Background HypoPG what-if job (202 + job) |
+| POST | `/api/v1/benchmarks` | Background shadow benchmark job (202 + job) |
+| GET/DELETE | `/api/v1/jobs/{id}` | Job status / cancellation |
+| GET | `/api/v1/reports[?kind=]`, `/api/v1/reports/{id}` | Persisted report history (SQLite) |
+| GET | `/api/v1/database/status` | Target/shadow connectivity, server and HypoPG versions |
+
+**SignalR** hub `/hubs/progress` (API key via `X-Api-Key`/`api_key`, or JWT via `access_token`): call
+`Subscribe(jobId)` and receive `simulation.progress` / `benchmark.progress` (percent, stage, message),
+`job.completed` and `job.failed`. Rate limiting is per client: a global fixed window, a stricter `heavy` policy for
+simulations, benchmarks and live analysis, and a per-IP limit on token issuance (429 + `Retry-After`).
+
+## Running locally
+
+```bash
+export QUERYMIND_API_KEY=change-me-at-least-16-chars
+export QUERYMIND_JWT_SIGNING_KEY=change-me-to-a-random-value-of-32-bytes-or-more
+export ANTHROPIC_API_KEY=...        # optional; or OPENAI_API_KEY; neither → rule-based explanations
+docker compose up --build           # postgres:16 + hypopg (target_db, shadow_db) and the API on :8080
+./scripts/clone-target-to-shadow.sh # refresh shadow_db from target_db after loading data
+```
+
 ## Build & test
 
 ```bash
 dotnet build -c Release   # TreatWarningsAsErrors + latest-recommended analyzers
 dotnet test  -c Release
+
+# integration tests against a real server with the hypopg extension available
+export QUERYMIND_TEST_POSTGRES="Host=localhost;Username=postgres;Password=postgres;Database=postgres"
+dotnet test -c Release tests/QueryMind.IntegrationTests
 ```
 
-Requires the .NET 8 SDK.
+Requires the .NET 8 SDK. Integration tests create and drop their own databases and are skipped when
+`QUERYMIND_TEST_POSTGRES` is not set.

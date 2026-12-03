@@ -1,0 +1,48 @@
+# QueryMind local stack: PostgreSQL 16 + HypoPG (target_db and isolated shadow_db) and the QueryMind API.
+#   docker compose up --build
+#   API: http://localhost:8080 (X-Api-Key: value of QUERYMIND_API_KEY)
+services:
+  postgres:
+    build: ./docker/postgres
+    image: querymind/postgres-hypopg:16
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: target_db
+      SHADOW_DB: shadow_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d target_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  api:
+    build:
+      context: .
+      dockerfile: src/QueryMind.Api/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_HTTP_PORTS: "8080"
+      QueryMind__Database__TargetConnectionString: Host=postgres;Database=target_db;Username=postgres;Password=${POSTGRES_PASSWORD:-postgres}
+      QueryMind__Database__ShadowConnectionString: Host=postgres;Database=shadow_db;Username=postgres;Password=${POSTGRES_PASSWORD:-postgres}
+      QueryMind__Database__HistoryDatabasePath: /data/querymind-history.db
+      QueryMind__Security__ApiKeys__0__Name: compose
+      QueryMind__Security__ApiKeys__0__Key: ${QUERYMIND_API_KEY:?Set QUERYMIND_API_KEY (at least 16 characters)}
+      QueryMind__Security__Jwt__SigningKey: ${QUERYMIND_JWT_SIGNING_KEY:?Set QUERYMIND_JWT_SIGNING_KEY (at least 32 bytes)}
+      QueryMind__Ai__Anthropic__ApiKey: ${ANTHROPIC_API_KEY:-}
+      QueryMind__Ai__OpenAI__ApiKey: ${OPENAI_API_KEY:-}
+    ports:
+      - "8080:8080"
+    volumes:
+      - history:/data
+
+volumes:
+  pgdata:
+  history:

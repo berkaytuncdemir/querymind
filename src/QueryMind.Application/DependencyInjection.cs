@@ -2,7 +2,9 @@ using Microsoft.Extensions.DependencyInjection;
 using QueryMind.Application.Advisor;
 using QueryMind.Application.Analysis;
 using QueryMind.Application.Costing;
+using QueryMind.Application.Explanations;
 using QueryMind.Application.Indexing;
+using QueryMind.Application.Live;
 using QueryMind.Application.Parsing;
 using QueryMind.Application.Plans;
 using QueryMind.Application.Selection;
@@ -36,6 +38,9 @@ public static class DependencyInjection
         services.AddSingleton(_ => new LocalSearchRefiner());
         services.AddSingleton<IndexSelectionEngine>();
         services.AddSingleton<IndexAdvisor>();
+        services.AddSingleton<SqlRewriteAdvisor>();
+        services.AddSingleton<RuleBasedPlanAnalyzer>();
+        services.AddTransient<LiveWorkloadAdvisor>();
         return services;
     }
 }
