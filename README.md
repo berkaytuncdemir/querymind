@@ -1,20 +1,211 @@
 # QueryMind
 
+[![CI](https://github.com/byberkaywinner-sudo/querymind/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/byberkaywinner-sudo/querymind/actions/workflows/ci.yml)
+![.NET 8](https://img.shields.io/badge/.NET-8-512BD4)
+![PostgreSQL 16 + HypoPG](https://img.shields.io/badge/PostgreSQL-16%20%2B%20HypoPG-336791)
+![React 18](https://img.shields.io/badge/React-18%20%2B%20TypeScript-149ECA)
+
 **Workload-aware PostgreSQL index & query optimization engine.**
 
 QueryMind is not an LLM wrapper. Its core is a deterministic engine that parses PostgreSQL
-`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` output, re-implements the relevant parts of the PostgreSQL
-cost model to run *what-if* index simulations, and selects the index set that maximises
-**read gain − write amplification penalty** for a whole workload under a storage budget.
+`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` output, re-implements the relevant parts of the PostgreSQL cost model,
+and selects the index set that maximises **read gain − write amplification penalty** for a *whole workload* under
+a storage budget. Every recommendation is then checked twice against a real server: by the planner, with
+**HypoPG** hypothetical indexes, and by the stopwatch, by building the indexes on an isolated **shadow database**
+and re-running `EXPLAIN ANALYZE`.
 
-> Status: **Phase 3 complete**: PostgreSQL 16 + HypoPG what-if simulation, shadow benchmark validation,
-> hybrid AI explanations, a secured REST + SignalR API and a React dashboard. 358 .NET tests (including end-to-end
-> tests against a real PostgreSQL 16 + HypoPG server) and 36 frontend tests, zero warnings.
-> Phase 4 adds benchmark charts, a TPC-H-like seeder and CI.
+![QueryMind dashboard](docs/screenshots/dashboard.png)
 
-![QueryMind dashboard](docs/images/dashboard.png)
+## Highlights
 
-## Solution layout
+| | |
+|---|---|
+| **1M-row benchmark** | Frequency-weighted workload time **25.44 s → 41.9 ms per hour of workload (−99.84 %)**, measured, not estimated |
+| **Write-aware** | HOT-update-aware B-tree maintenance model; a tunable *write penalty weight* rejects indexes whose writes cost more than their reads save |
+| **Validated** | HypoPG what-if plans + shadow DB `EXPLAIN ANALYZE` before/after, indexes always dropped afterwards |
+| **Explainable** | Every candidate carries a decision (selected / rejected: budget, write penalty, no read gain, redundant) and every query a root-cause analysis |
+| **Fast demo data** | 7.1M rows (two databases) with Zipf/Pareto skew loaded by binary `COPY` in **6.4 s** (~1.1M rows/s) |
+| **Quality gates** | 370 .NET tests (17 against a real PostgreSQL 16 + HypoPG) and 41 frontend tests, zero warnings, strict TypeScript + type-checked ESLint |
+
+## Quick start (one command)
+
+```bash
+docker compose up --build
+```
+
+| Service | URL | Notes |
+|---|---|---|
+| Dashboard | http://localhost:3000 | nginx: static UI + reverse proxy for `/api` and the SignalR hub |
+| API | http://localhost:8080 | `X-Api-Key: local-compose-api-key-change-me` (or a demo JWT) |
+| PostgreSQL | `localhost:5432` | `target_db` + `shadow_db`, HypoPG and `pg_stat_statements` installed |
+
+All three containers have health checks and start in dependency order. On first start the API loads the demo
+dataset into both databases (`QUERYMIND_SEED_SCALE`, default 1), so the dashboard is usable immediately:
+click **Demo session**, pick a template, then **Analyze + HypoPG** or **Shadow Benchmark**.
+
+The defaults are for a local machine. For anything shared set `QUERYMIND_API_KEY`, `QUERYMIND_JWT_SIGNING_KEY`
+(32+ bytes), `QUERYMIND_DEMO_MODE=false` and `POSTGRES_PASSWORD`. `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` enables
+LLM explanations; without them the deterministic rule-based analyzer is used.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph Browser
+        UI["React dashboard<br/>Workload Studio · Plan canvas · Charts"]
+    end
+    subgraph web["web (nginx)"]
+        Static[Static assets]
+        Proxy["Reverse proxy<br/>/api · /hubs"]
+    end
+    subgraph api["api (.NET 8)"]
+        REST[REST controllers]
+        Hub["SignalR hub<br/>/hubs/progress"]
+        Jobs["Job queue + worker"]
+        Engine["Deterministic engine<br/>parse · diagnose · cost · select"]
+        Sim[HypoPG simulator]
+        Bench[Shadow benchmark runner]
+        Seeder[Binary COPY seeder]
+        AI["Hybrid explanations<br/>rule-based · Claude · OpenAI"]
+        History[(SQLite report history)]
+    end
+    subgraph postgres["postgres 16 + HypoPG"]
+        Target[(target_db)]
+        Shadow[(shadow_db)]
+    end
+    UI --> Static
+    UI -- "fetch / WebSocket" --> Proxy --> REST & Hub
+    REST --> Engine & Jobs & AI
+    Jobs --> Sim & Bench & Seeder
+    Jobs -- "progress events" --> Hub
+    Jobs --> History
+    Engine -- "EXPLAIN, pg_stats" --> Target
+    Sim -- "hypopg_create_index + EXPLAIN" --> Target
+    Bench -- "CREATE INDEX, EXPLAIN ANALYZE, DROP" --> Shadow
+    Seeder -- "COPY FORMAT BINARY" --> Target & Shadow
+```
+
+Clean Architecture: `Domain` (pure model) ← `Application` (engine, no I/O) ← `Infrastructure` (Npgsql, HypoPG,
+Anthropic SDK, SQLite) ← `Api` (ASP.NET Core, SignalR, auth, rate limiting). The engine is fully testable from
+EXPLAIN JSON fixtures; everything that touches PostgreSQL sits behind interfaces.
+
+## How a recommendation is made
+
+```mermaid
+flowchart TD
+    W["Workload: SQL + frequency per hour"] --> C["Capture plans<br/>EXPLAIN (VERBOSE, FORMAT JSON)"]
+    C --> S["Read statistics<br/>pg_class · pg_stats · pg_index"]
+    S --> A["Extract scan accesses<br/>predicates · sort+limit · join keys · output columns"]
+    A --> G["Generate candidates<br/>equality-first composites · order-providing · covering INCLUDE"]
+    G --> M["Cost model<br/>read gain per access − write penalty per write"]
+    M --> X["Select under budget<br/>greedy · knapsack DP · local search"]
+    X --> D{"Decision per candidate"}
+    D -->|selected| H["HypoPG what-if<br/>planner cost before / after"]
+    D -->|rejected| R["Reason: budget · write penalty ·<br/>no read gain · redundant"]
+    H --> B["Shadow DB benchmark<br/>EXPLAIN ANALYZE ×N → CREATE INDEX → ×N → DROP"]
+    B --> Rep["Report: measured speedup,<br/>buffers, index sizes, plans"]
+```
+
+## Algorithmic decisions
+
+### 1. Write-penalty cost function
+
+An index is only worth having if the reads it speeds up outweigh the maintenance every write pays for it. For an
+index set `S` on top of the existing indexes `E`:
+
+```
+Net(S) = Σ_q f_q · Σ_{a ∈ scans(q)} max_{i ∈ S} benefit(a, i)          read gain
+       − λ · Σ_w f_w · [ M_w(E ∪ S) − M_w(E) ]                         write penalty
+subject to Σ_{i ∈ S} size(i) ≤ budget
+```
+
+* `benefit(a, i)` comes from an analytical estimator that mirrors `costsize.c` / `btcostestimate`: descent cost,
+  leaf pages, Mackert–Lohman heap fetches interpolated by `correlation²`, index-only visibility savings, and Sort
+  elimination with `LIMIT` short-circuit.
+* `M_w` charges per-tuple B-tree maintenance: descent CPU, leaf write-back depending on key monotonicity, amortised
+  page splits, WAL bytes, and VACUUM work. UPDATEs are **HOT-aware**: indexing a column that an UPDATE modifies makes
+  every such UPDATE non-HOT, so *all* indexes of the table pay. The effect is super-additive.
+* `λ` is the **write penalty weight** (0–10, default 1), a slider in the dashboard. With `λ = 0` the advisor
+  ignores writes; on the write-heavy template `λ = 1.5` rejects three `event_log` indexes with a *Yazma Cezası*
+  (write penalty) reason.
+* Selection runs a benefit-density **greedy** (½-approximation with the best-single-item fallback), an exact
+  **0/1 knapsack DP** on the additive relaxation and a **local search** (drop / add / swap) on the true,
+  interaction-aware objective, and keeps the best result.
+
+### 2. HypoPG what-if simulation
+
+The model is an estimate, so the selected set is replayed against the real planner without building anything.
+On one dedicated connection (hypothetical indexes are backend-local): `hypopg_reset()`, baseline `EXPLAIN` for every
+query, `hypopg_create_index()` for the set, `EXPLAIN` again, then one isolated pass per index to attribute the
+cost reduction, and `hypopg_reset()` in `finally`. Parameterised statements (`$1`) are planned generically with
+`PREPARE` + `plan_cache_mode = force_generic_plan`. The report shows which hypothetical index the planner actually
+picked; an index the planner ignores is a modelling error made visible.
+
+### 3. Shadow DB validation
+
+Planner cost is still not time. The shadow benchmark runs on `shadow_db`, an isolated copy, never on the analysed
+database. It validates every statement, then runs warm-up + N × `EXPLAIN (ANALYZE, BUFFERS)` and takes the median
+time and shared hit/read blocks. It then builds the indexes for real (`CREATE INDEX CONCURRENTLY`, size from
+`pg_relation_size`, build time), measures again and drops every index it created, also on failure or
+cancellation. Writes run in rolled-back transactions. A single job streams the whole pipeline over SignalR:
+advisor 0–20 %, HypoPG 20–40 %, shadow 40–100 %.
+
+## Benchmark: e-commerce template on 1M orders
+
+Measured on 2026-12-03 with the dashboard's *E-Ticaret 1M Satır Darboğazı* template. Setup: the seeded dataset
+(1M orders, 2M order items, 50k customers), PostgreSQL 16.15, HypoPG 1.4.0, 4 vCPUs, default `postgresql.conf`,
+256 MB index budget, write penalty weight 1. Each query ran 5 measured times after 1 warm-up, and the table shows
+the median.
+
+| Query (frequency / h) | Before | After | Speedup | Shared blocks |
+|---|---:|---:|---:|---:|
+| `orders WHERE customer_id = 4242 ORDER BY created_at DESC LIMIT 20` (800) | 23.51 ms | 0.022 ms | 1069× | 8 314 → 4 |
+| `orders WHERE status = 'paid' AND created_at >= … ORDER BY … LIMIT 50` (200) | 30.60 ms | 0.032 ms | 956× | 8 314 → 4 |
+| `customers WHERE email = …` (300) | 1.67 ms | 0.009 ms | 186× | 528 → 4 |
+| `UPDATE orders SET status = 'shipped' WHERE id = …` (150) | 0.042 ms | 0.055 ms | 0.8× | 15 → 21 |
+| `INSERT INTO orders …` (100) | 0.071 ms | 0.069 ms | 1.0× | 3 → 9 |
+| **Frequency-weighted workload time per hour** | **25.44 s** | **41.9 ms** | **−99.84 %** | |
+
+* The advisor selected 4 of 15 candidates (119.9 MB in total). The cost model predicted −92.6 % and the HypoPG
+  planner −99.95 %.
+* The two write statements get slightly slower. That is the write penalty the model charges, made visible.
+* The timings come from the plan tree shown in the dashboard: `Parallel Seq Scan` + `Sort` before, and a single
+  `Index Only Scan` on `(customer_id, created_at DESC) INCLUDE (…)` after.
+
+![Benchmark analytics](docs/screenshots/benchmark-charts.png)
+
+## Dashboard
+
+| | |
+|---|---|
+| ![Query plan before](docs/screenshots/query-plan-before.png) | ![Query plan after](docs/screenshots/query-plan-after.png) |
+| **Plan canvas** (React Flow): operator, estimated vs actual rows with 10× / 100× misestimate badges, cost, exclusive time, rows removed by filters; *before / after* toggle | Same query after the recommended index: one `Index Only Scan` |
+| ![Root-cause drawer](docs/screenshots/root-cause-drawer.png) | ![Index candidates](docs/screenshots/index-candidates.png) |
+| **Root-cause drawer**: rule-based or LLM root causes and query rewrite suggestions, grounded in the plan | **Candidates**: read gain, write penalty, net benefit, size and the decision with its reason |
+| ![Live pipeline](docs/screenshots/live-pipeline.png) | ![Data seeder](docs/screenshots/data-seeder.png) |
+| **Live pipeline** over SignalR (`benchmark.progress`) | **One-click demo data**: 7.1M rows in 6.4 s |
+
+Stack: React 18, TypeScript (`strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`), Vite, Tailwind,
+`@xyflow/react`, Recharts, `@microsoft/signalr`, `lucide-react`. ESLint runs `strictTypeChecked` with
+`--max-warnings 0`, and Vitest covers the plan parser, the tree layout, pipeline mapping, chart data and the
+API client.
+
+## Demo data seeder
+
+`POST /api/v1/database/seed` (or the **Load demo data** button, or `QueryMind:Seeder:SeedOnStartup`) creates
+`customers`, `products`, `orders`, `order_items` and `event_log` with a deterministic generator:
+
+* **Zipf**-distributed customer activity (s = 0.9) and product popularity. A few customers place most orders and a
+  few products sell most units, which is what makes planner misestimates and covering indexes interesting.
+* **Pareto**-distributed product prices; order totals are the exact sum of their lines.
+* Weighted categorical columns (country, segment, order status, event type) and Zipf-skewed `event_log` tenants.
+
+Rows are streamed with Npgsql binary `COPY … FROM STDIN (FORMAT BINARY)`, one connection per table, into the target
+and shadow databases concurrently. Each table has its own seeded random stream, so both databases receive identical
+data without a clone step. Keys are built after the load, and `VACUUM (ANALYZE)` sets the visibility map and
+statistics. Scale 1 means ~3.56M rows per database; `scale` ranges from 0.001 to 5.
+
+## Repository layout
 
 ```
 QueryMind.sln
@@ -35,7 +226,8 @@ QueryMind.sln
 │   │   ├── Costing                 # IWhatIfCostEstimator, AnalyticalCostEstimator, WritePenaltyModel
 │   │   ├── Selection               # WorkloadCostModel, Greedy, Knapsack DP, LocalSearchRefiner, engine
 │   │   ├── Workloads               # WorkloadBuilder (SQL + EXPLAIN → Workload)
-│   │   └── Advisor                 # IndexAdvisor (end-to-end pipeline, explainable report)
+│   │   ├── Advisor                 # IndexAdvisor (end-to-end pipeline, per-candidate decisions)
+│   │   ├── Seeding                 # Zipf / Pareto distributions, deterministic demo dataset generator
 │   │   ├── Explanations            # RuleBasedPlanAnalyzer, SqlRewriteAdvisor, IPlanExplanationProvider
 │   │   ├── Simulation / Benchmarking # IWhatIfSimulator, IShadowBenchmarkRunner contracts + reports
 │   │   └── Live                    # LiveWorkloadAdvisor (capture plans + stats → advise → verify)
@@ -44,10 +236,14 @@ QueryMind.sln
 │   │   ├── HypoPg                  # HypoPgWhatIfSimulator
 │   │   ├── Benchmarking            # ShadowBenchmarkRunner
 │   │   ├── Ai                      # Anthropic SDK + OpenAI clients, hybrid provider, grounded prompt
+│   │   ├── Seeding                 # PostgresDemoDataSeeder (binary COPY into target + shadow)
 │   │   └── Persistence             # SqliteReportStore (report history)
 │   └── QueryMind.Api               # Controllers, SignalR hub, background jobs, API key/JWT, rate limiting
+├── web                             # React 18 + TypeScript dashboard (Vite, Tailwind, React Flow, Recharts)
 ├── docker/postgres                 # postgres:16 + postgresql-16-hypopg image, target_db + shadow_db init
-├── scripts/clone-target-to-shadow.sh
+├── docker-compose.yml              # postgres + api + web (nginx), health-checked
+├── .github/workflows/ci.yml        # .NET + PostgreSQL/HypoPG service, web lint/test/build, Docker smoke test
+├── scripts                         # clone-target-to-shadow.sh, seed-demo.sh (SQL-only alternative to the seeder)
 └── tests
     ├── QueryMind.Domain.Tests
     ├── QueryMind.Application.Tests # realistic PG16 EXPLAIN fixtures under Fixtures/
@@ -56,7 +252,8 @@ QueryMind.sln
     └── QueryMind.IntegrationTests  # real PostgreSQL 16 + HypoPG: simulator, shadow benchmark, API + SignalR E2E
 ```
 
-## Pipeline
+
+## The engine, step by step
 
 1. **Parse** — `ExplainJsonParser` reads EXPLAIN JSON (PG 12–17; analysed or not; psql-decorated
    text is accepted) into an immutable plan tree with exclusive time/cost/buffers, q-error, parallel
@@ -72,7 +269,7 @@ QueryMind.sln
 5. **What-if costing** — `AnalyticalCostEstimator` mirrors `costsize.c` / `btcostestimate`: leaf page
    reads, descent charge, Mackert–Lohman heap fetches interpolated by `correlation²`, index-only
    visibility savings, Sort elimination with Limit short-circuit, parameterised lookups.
-   Phase 2 plugs a HypoPG-backed estimator into the same `IWhatIfCostEstimator` contract.
+   The HypoPG simulator validates its choices against the real planner (see above).
 6. **Write penalty** — `WritePenaltyModel` charges per-tuple B-tree maintenance (descent CPU, leaf
    write-back depending on key monotonicity, amortised page splits, WAL bytes) and VACUUM cleanup
    amortised over an autovacuum cycle. UPDATEs are **HOT-aware**: an index on a modified column makes
@@ -89,56 +286,6 @@ QueryMind.sln
    (drop / add / swap) on the true, interaction-aware objective. The engine keeps the best result and
    reports every strategy's trace for explainability.
 
-## Example outcome (from the test suite)
-
-On a workload with a hot `orders` lookup, a top-N `ORDER BY created_at DESC LIMIT 20`, a frequent
-`UPDATE orders SET status = …` and a 100k/h `INSERT INTO audit_log`:
-
-* `orders(customer_id)` and `orders(created_at)` are recommended (>90 % workload cost reduction);
-* `orders(status, created_at DESC)` is rejected even though it serves the top-N query, because indexing
-  `status` would break HOT updates for every `UPDATE`;
-* `audit_log(actor_id)` is rejected while inserts dominate, and recommended once lookups dominate.
-
-## Phase 2: validating recommendations against PostgreSQL
-
-```
-             ┌──────────── target_db (read-only + HypoPG) ────────────┐
- SQL ──► EXPLAIN (VERBOSE, FORMAT JSON) ──► pg_class/pg_stats/pg_index ──► IndexAdvisor
-                                                                            │ best set
-             HypoPG: hypopg_create_index → EXPLAIN → hypopg_reset  ◄────────┤ (what-if)
-                                                                            │
-             ┌──────────── shadow_db (isolated copy) ─────────────────┐     │
-             EXPLAIN (ANALYZE, BUFFERS) ×N → CREATE INDEX → ×N → DROP INDEX ◄┘ (shadow benchmark)
-```
-
-* **What-if simulator** (`HypoPgWhatIfSimulator`): one dedicated connection (hypothetical indexes are backend
-  local), `hypopg_reset()` before and in `finally`; baseline plans, plans with all candidates, plus an isolated
-  pass per candidate. Reports planner cost per query, which hypothetical index the planner picked, HypoPG's size
-  estimate and the number of hypothetical indexes left (always 0). Parameterised statements (`$1`) are planned
-  generically via `PREPARE` + `plan_cache_mode = force_generic_plan`.
-* **Shadow benchmark** (`ShadowBenchmarkRunner`): validates every statement first, measures warm-up + N runs of
-  `EXPLAIN (ANALYZE, BUFFERS)` (median time, shared hit/read blocks), builds the indexes for real
-  (`pg_relation_size`, build time), measures again and drops every index it created — also on failure or
-  cancellation. Writes run inside rolled-back transactions; pre-existing indexes are measured but never dropped.
-* **Hybrid explanations**: `RuleBasedPlanAnalyzer` turns findings and cost shares (Seq Scan, row misestimates,
-  expensive Sort / Hash Join, spills…) into root causes and proposes rewrites (NOT IN → NOT EXISTS, sargable date
-  ranges, keyset pagination, explicit columns, expression / trigram indexes). With an Anthropic key the official
-  Anthropic .NET SDK (`claude-opus-5-5`, structured JSON output) is used, with an OpenAI key Chat Completions with a
-  strict JSON schema; any failure, timeout or refusal falls back to the deterministic result.
-
-### Measured on a 1M-row `orders` table (local PostgreSQL 16.15 + HypoPG 1.4.0)
-
-`POST /api/v1/benchmarks` with no explicit indexes lets the advisor pick the set and benchmarks it on `shadow_db`
-(5 measured runs + 1 warm-up):
-
-| Query | Before (median) | After (median) | Shared blocks | Index used |
-|---|---:|---:|---:|---|
-| `WHERE customer_id = 4242` | 15.18 ms | 0.018 ms | 7 875 → 4 | `orders(customer_id) INCLUDE (id, total)` |
-| `WHERE status = 'paid' ORDER BY created_at DESC LIMIT 20` | 26.49 ms | 0.014 ms | 7 989 → 4 | `orders(status, created_at DESC) INCLUDE (id, total)` |
-| `INSERT …` | 0.027 ms | 0.019 ms | 3 → 9 | – |
-
-Frequency-weighted workload time dropped by **99.9 %**; the two indexes took 92.5 MB and 1.1 s to build and were
-dropped afterwards. The HypoPG verification of the same workload predicted a 99.9 % planner-cost reduction.
 
 ## API
 
@@ -158,62 +305,37 @@ All endpoints except `/health` and `POST /api/v1/auth/token` require `X-Api-Key`
 | GET/DELETE | `/api/v1/jobs/{id}` | Job status / cancellation |
 | GET | `/api/v1/reports[?kind=]`, `/api/v1/reports/{id}` | Persisted report history (SQLite) |
 | GET | `/api/v1/database/status` | Target/shadow connectivity, server and HypoPG versions |
+| GET/POST | `/api/v1/database/seed` | Demo dataset status / load it as a background job (`seed.progress`) |
 
 **SignalR** hub `/hubs/progress` (API key via `X-Api-Key`/`api_key`, or JWT via `access_token`): call
-`Subscribe(jobId)` and receive `simulation.progress` / `benchmark.progress` (percent, stage, message),
+`Subscribe(jobId)` and receive `simulation.progress` / `benchmark.progress` / `seed.progress` (percent, stage, message),
 `job.completed` and `job.failed`. Rate limiting is per client: a global fixed window, a stricter `heavy` policy for
 simulations, benchmarks and live analysis, and a per-IP limit on token issuance (429 + `Retry-After`).
 
-## Phase 3: web dashboard (`web/`)
-
-React 18 + TypeScript (strict, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`) + Vite + Tailwind,
-`@xyflow/react` for plan trees, `@microsoft/signalr` for live progress and `lucide-react` icons. Dark-first UI.
-
-| Area | What it does |
-|---|---|
-| **Top bar** | One-click demo session or API key → JWT exchange; live hub status; target DB / PG / HypoPG versions |
-| **Workload Studio** | Queries with per-hour frequencies (SELECT/INSERT/UPDATE/DELETE mix bar), `Max Index Storage MB` and `Write Penalty Weight` sliders, three templates on the demo dataset |
-| **Live pipeline** | One shadow benchmark job streamed over `benchmark.progress`: workload analysis (0–20%) → HypoPG what-if (20–40%) → shadow DB build + `EXPLAIN ANALYZE` before/after (40–100%) |
-| **`QueryPlanCanvas`** | Hierarchical plan tree per query: operator, estimated vs actual rows with amber/red badges for 10×/100× misestimates, cost, exclusive ms, rows removed by filters; toggle *Optimizasyon Öncesi / Sonrası Plan* (measured plans from the shadow DB, or HypoPG estimates before a benchmark) |
-| **Index candidates** | Read gain, write penalty, net cost-benefit, size MB and the advisor's decision: *Seçildi*, or *Elendi* with the reason (Bütçe, Yazma Cezası, Kazanç Yok, Gereksiz) |
-| **Root-cause drawer** | AI or rule-based root causes and query rewrite suggestions for a query, or DDL, scores and HypoPG verification for an index |
-
-The write penalty weight is a first-class advisor input (`writePenaltyWeight`, 0–10, default 1) on
-`/advisor/recommend`, `/advisor/live`, `/simulations` and `/benchmarks`; every scored candidate now carries a
-`decision`, and benchmark reports include the advisor and HypoPG reports that produced them.
+## Development
 
 ```bash
-./scripts/seed-demo.sh   # demo dataset on target_db, cloned to shadow_db: 50k customers, 1M orders,
-                         # ~2.5M order_items, 5k products, 500k event_log rows (~40 s)
-
-# API in Development: demo sessions on, CORS for the Vite dev server
-cd src/QueryMind.Api && ASPNETCORE_ENVIRONMENT=Development ASPNETCORE_URLS=http://localhost:5080 dotnet run
-
-# dashboard (proxies /api and /hubs to QUERYMIND_API_URL, default http://localhost:5080)
-cd web && npm ci && npm run dev    # http://localhost:5173
-npm run build && npm run lint && npm test
-```
-
-## Running locally
-
-```bash
-export QUERYMIND_API_KEY=change-me-at-least-16-chars
-export QUERYMIND_JWT_SIGNING_KEY=change-me-to-a-random-value-of-32-bytes-or-more
-export ANTHROPIC_API_KEY=...        # optional; or OPENAI_API_KEY; neither → rule-based explanations
-docker compose up --build           # postgres:16 + hypopg (target_db, shadow_db) and the API on :8080
-./scripts/clone-target-to-shadow.sh # refresh shadow_db from target_db after loading data
-```
-
-## Build & test
-
-```bash
-dotnet build -c Release   # TreatWarningsAsErrors + latest-recommended analyzers
+# backend: TreatWarningsAsErrors + latest-recommended analyzers
+dotnet build -c Release
 dotnet test  -c Release
 
-# integration tests against a real server with the hypopg extension available
+# integration tests against a PostgreSQL 16 server with the hypopg extension available
 export QUERYMIND_TEST_POSTGRES="Host=localhost;Username=postgres;Password=postgres;Database=postgres"
 dotnet test -c Release tests/QueryMind.IntegrationTests
+
+# API in Development (demo sessions on, CORS for the Vite dev server)
+cd src/QueryMind.Api && ASPNETCORE_ENVIRONMENT=Development ASPNETCORE_URLS=http://localhost:5080 dotnet run
+
+# dashboard: proxies /api and /hubs to QUERYMIND_API_URL (default http://localhost:5080)
+cd web && npm ci && npm run dev          # http://localhost:5173
+npm run lint && npm test && npm run build
 ```
 
-Requires the .NET 8 SDK. Integration tests create and drop their own databases and are skipped when
-`QUERYMIND_TEST_POSTGRES` is not set.
+Integration tests create and drop their own databases and are skipped when `QUERYMIND_TEST_POSTGRES` is not set.
+CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs on every push:
+
+1. .NET build and all tests against a PostgreSQL 16 service container with HypoPG installed. Skipped integration
+   tests fail the build.
+2. Web lint, tests and build.
+3. `docker compose build`, `docker compose up --wait` and a smoke test through nginx: health, demo token, both
+   databases reachable with HypoPG, startup seeding finished.
