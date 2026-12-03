@@ -25,8 +25,13 @@ public sealed partial class JobWorker : BackgroundService
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
-    /// <summary>Name of the progress event for a job kind: <c>simulation.progress</c> or <c>benchmark.progress</c>.</summary>
-    public static string ProgressEvent(JobKind kind) => kind == JobKind.ShadowBenchmark ? "benchmark.progress" : "simulation.progress";
+    /// <summary>Name of the progress event for a job kind: <c>simulation.progress</c>, <c>benchmark.progress</c> or <c>seed.progress</c>.</summary>
+    public static string ProgressEvent(JobKind kind) => kind switch
+    {
+        JobKind.ShadowBenchmark => "benchmark.progress",
+        JobKind.DataSeed => "seed.progress",
+        _ => "simulation.progress",
+    };
 
     protected override Task ExecuteAsync(CancellationToken stoppingToken)
         => Task.WhenAll(ProcessJobsAsync(stoppingToken), PumpEventsAsync(stoppingToken));

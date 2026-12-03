@@ -154,6 +154,26 @@ public sealed class SecurityAndJobsTests : IClassFixture<QueryMindApiFactory>
     }
 
     [Fact]
+    public async Task Seed_job_validates_scale_and_reports_progress_kind()
+    {
+        using HttpClient client = _factory.CreateAuthenticatedClient();
+        var seed = new Uri("/api/v1/database/seed", UriKind.Relative);
+
+        using HttpResponseMessage invalid = await client.PostAsJsonAsync(seed, new { scale = 99.0 });
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+
+        using HttpResponseMessage accepted = await client.PostAsJsonAsync(seed, new { scale = 0.01, replace = true });
+        Assert.Equal(HttpStatusCode.Accepted, accepted.StatusCode);
+        using JsonDocument body = JsonDocument.Parse(await accepted.Content.ReadAsStringAsync());
+        Assert.Equal("DataSeed", body.RootElement.GetProperty("kind").GetString());
+
+        JsonElement job = await WaitForFinishAsync(client, accepted.Headers.Location!);
+        Assert.Equal("Failed", job.GetProperty("state").GetString());
+        Assert.Contains("not configured", job.GetProperty("error").GetString(), StringComparison.Ordinal);
+        Assert.Equal("seed.progress", QueryMind.Api.Jobs.JobWorker.ProgressEvent(QueryMind.Api.Jobs.JobKind.DataSeed));
+    }
+
+    [Fact]
     public async Task Invalid_job_requests_are_rejected_synchronously()
     {
         using HttpClient client = _factory.CreateAuthenticatedClient();

@@ -6,6 +6,7 @@ public enum JobKind
 {
     WhatIfSimulation,
     ShadowBenchmark,
+    DataSeed,
 }
 
 public enum JobState

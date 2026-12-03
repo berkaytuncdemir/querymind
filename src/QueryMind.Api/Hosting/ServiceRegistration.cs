@@ -40,9 +40,11 @@ public static class ServiceRegistration
         Bind<SecurityOptions>(services, configuration, SecurityOptions.SectionName, o => o.Validate());
         Bind<RateLimitOptions>(services, configuration, RateLimitOptions.SectionName, o => o.Validate());
         Bind<JobOptions>(services, configuration, JobOptions.SectionName, o => o.Validate());
+        Bind<SeederOptions>(services, configuration, SeederOptions.SectionName, o => o.Validate());
 
         services.AddSingleton<JobManager>();
         services.AddHostedService<JobWorker>();
+        services.AddHostedService<StartupSeedingService>();
         services.AddSingleton<ApiKeyValidator>();
         services.AddSingleton<JwtTokenService>();
         services.AddQueryMindAuthentication();

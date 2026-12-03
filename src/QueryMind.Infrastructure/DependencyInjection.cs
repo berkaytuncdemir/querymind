@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using QueryMind.Application.Abstractions;
 using QueryMind.Application.Benchmarking;
+using QueryMind.Application.Seeding;
 using QueryMind.Application.Explanations;
 using QueryMind.Application.Simulation;
 using QueryMind.Infrastructure.Ai;
@@ -10,6 +11,7 @@ using QueryMind.Infrastructure.Benchmarking;
 using QueryMind.Infrastructure.HypoPg;
 using QueryMind.Infrastructure.Persistence;
 using QueryMind.Infrastructure.Postgres;
+using QueryMind.Infrastructure.Seeding;
 
 namespace QueryMind.Infrastructure;
 
@@ -38,6 +40,7 @@ public static class DependencyInjection
         services.AddSingleton<IDatabaseStatusProbe, DatabaseStatusProbe>();
         services.AddSingleton<IWhatIfSimulator, HypoPgWhatIfSimulator>();
         services.AddSingleton<IShadowBenchmarkRunner, ShadowBenchmarkRunner>();
+        services.AddSingleton<IDemoDataSeeder, PostgresDemoDataSeeder>();
         services.AddSingleton<IReportStore, SqliteReportStore>();
 
         services.AddHttpClient(OpenAiHttpClientName);

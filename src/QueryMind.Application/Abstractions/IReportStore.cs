@@ -6,6 +6,7 @@ public enum ReportKind
     WhatIfSimulation,
     ShadowBenchmark,
     LiveAdvisor,
+    DataSeed,
 }
 
 /// <summary>A persisted report: metadata plus the serialized JSON payload.</summary>

@@ -90,6 +90,9 @@ public sealed record BenchmarkRequest(
 
 public sealed record TokenRequest(string ApiKey);
 
+/// <summary>Demo dataset load: scale 1 = 1M orders (~4M rows); replace drops existing demo tables.</summary>
+public sealed record SeedRequest(double Scale = 1, bool Replace = true, bool IncludeShadow = true);
+
 /// <summary>Front-end friendly description of an index: table, ordered key columns and INCLUDE columns.</summary>
 public sealed record IndexShapeDto(string Table, IReadOnlyList<IndexKeyDto> KeyColumns, IReadOnlyList<string> IncludeColumns)
 {

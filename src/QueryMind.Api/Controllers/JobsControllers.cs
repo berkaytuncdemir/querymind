@@ -7,6 +7,7 @@ using QueryMind.Application.Abstractions;
 using QueryMind.Application.Advisor;
 using QueryMind.Application.Benchmarking;
 using QueryMind.Application.Live;
+using QueryMind.Application.Seeding;
 using QueryMind.Application.Simulation;
 using QueryMind.Domain.Common;
 using QueryMind.Domain.Indexing;
@@ -172,6 +173,21 @@ public sealed class DatabaseController : ControllerBase
     [HttpGet("status")]
     public async Task<IReadOnlyList<DatabaseStatus>> Status([FromServices] IDatabaseStatusProbe probe, CancellationToken cancellationToken)
         => await probe.ProbeAsync(cancellationToken).ConfigureAwait(false);
+
+    /// <summary>Whether the target database holds the demo dataset.</summary>
+    [HttpGet("seed")]
+    public async Task<object> SeedStatus([FromServices] IDemoDataSeeder seeder, CancellationToken cancellationToken)
+        => new { seeded = await seeder.IsSeededAsync(cancellationToken).ConfigureAwait(false), tables = DemoDataGenerator.Tables };
+
+    /// <summary>Loads the demo dataset (binary COPY, Zipf/Pareto skew) as a background job; progress on <c>seed.progress</c>.</summary>
+    [HttpPost("seed")]
+    [EnableRateLimiting(RateLimitingSetup.HeavyPolicy)]
+    public ActionResult<JobSnapshot> Seed([FromServices] JobManager jobs, SeedRequest? request)
+    {
+        SeedRequest body = request ?? new SeedRequest();
+        JobSnapshot job = DemoDataSeeding.Enqueue(jobs, new DemoSeedRequest(body.Scale, body.Replace, body.IncludeShadow), User.Identity?.Name ?? "anonymous");
+        return AcceptedAtAction(nameof(JobsController.Get), "Jobs", new { id = job.Id }, job);
+    }
 }
 
 internal static class JobSupport
