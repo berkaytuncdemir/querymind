@@ -16,6 +16,11 @@ namespace QueryMind.Api.Hosting;
 
 public static class ServiceRegistration
 {
+    public const string CorsPolicy = "querymind-web";
+
+    /// <summary>Origins allowed to call the API from a browser (e.g. the Vite dev server); empty disables CORS.</summary>
+    public const string CorsSection = "QueryMind:Cors:AllowedOrigins";
+
     public static IServiceCollection AddQueryMindApi(this IServiceCollection services, IConfiguration configuration)
     {
         ArgumentNullException.ThrowIfNull(services);
@@ -41,6 +46,18 @@ public static class ServiceRegistration
         services.AddSingleton<ApiKeyValidator>();
         services.AddSingleton<JwtTokenService>();
         services.AddQueryMindAuthentication();
+        services.AddCors(options =>
+        {
+            string[] origins = configuration.GetSection(CorsSection).Get<string[]>() ?? [];
+            options.AddPolicy(CorsPolicy, policy =>
+            {
+                if (origins.Length > 0)
+                {
+                    // SignalR negotiation sends credentials, which requires explicit origins.
+                    policy.WithOrigins(origins).AllowAnyHeader().AllowAnyMethod().AllowCredentials();
+                }
+            });
+        });
         services.AddQueryMindRateLimiting();
         return services;
     }

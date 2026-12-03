@@ -133,4 +133,63 @@ public sealed class IndexAdvisorTests : IDisposable
         Assert.Contains(report.SkippedCandidates, s => s.Description == "public.orders");
         Assert.NotEmpty(report.Findings);
     }
+
+    [Fact]
+    public void Every_candidate_carries_the_reason_for_its_decision()
+    {
+        IndexAdvisorReport report = Recommend(Workload(), 512 * MiB);
+
+        Assert.All(report.CandidateScores, s => Assert.Equal(s.Selected, s.Decision == CandidateDecision.Selected));
+        Assert.Contains(
+            report.CandidateScores,
+            s => s.Profile.Candidate.Relation.Equals(TestCatalog.AuditLog) && s.Decision == CandidateDecision.RejectedWritePenalty);
+    }
+
+    [Fact]
+    public void Budget_rejections_are_labelled_as_budget()
+    {
+        IndexAdvisorReport unlimited = Recommend(Workload(), 512 * MiB);
+        long smallest = unlimited.CandidateScores.Min(s => s.Profile.SizeBytes);
+
+        IndexAdvisorReport tight = Recommend(Workload(), smallest - 1);
+
+        Assert.Contains(tight.CandidateScores, s => s.Decision == CandidateDecision.RejectedBudget);
+        Assert.DoesNotContain(tight.CandidateScores, s => s.Decision == CandidateDecision.Selected);
+    }
+
+    [Fact]
+    public void Write_penalty_weight_tunes_how_much_write_amplification_counts()
+    {
+        var advisor = _services.GetRequiredService<IndexAdvisor>();
+        IndexAdvisorReport ignoreWrites = advisor.Recommend(Workload(), TestCatalog.Catalog(), new AdvisorOptions(512 * MiB) { WritePenaltyWeight = 0 });
+        IndexAdvisorReport normal = Recommend(Workload(), 512 * MiB);
+        IndexAdvisorReport strict = advisor.Recommend(Workload(), TestCatalog.Catalog(), new AdvisorOptions(512 * MiB) { WritePenaltyWeight = 5 });
+
+        Assert.Contains(ignoreWrites.Recommendations, r => r.Candidate.Relation.Equals(TestCatalog.AuditLog));
+        Assert.DoesNotContain(normal.Recommendations, r => r.Candidate.Relation.Equals(TestCatalog.AuditLog));
+        Assert.Equal(0, ignoreWrites.WritePenalty);
+
+        CandidateScore Score(IndexAdvisorReport report) => report.CandidateScores.First(s => s.Profile.Candidate.Relation.Equals(TestCatalog.AuditLog));
+        Assert.Equal(Score(normal).WritePenalty * 5, Score(strict).WritePenalty, 6);
+        Assert.Equal(Score(normal).ReadGain, Score(strict).ReadGain, 6);
+    }
+
+    [Theory]
+    [InlineData(-0.1)]
+    [InlineData(10.5)]
+    [InlineData(double.NaN)]
+    public void Write_penalty_weight_is_validated(double weight)
+        => Assert.Throws<QueryMind.Domain.Common.DomainException>(() => new AdvisorOptions(MiB) { WritePenaltyWeight = weight });
+
+    [Fact]
+    public void Decision_reasons_follow_a_fixed_precedence()
+    {
+        static ConfigurationEvaluation Alone(double read, double write) => new(new[] { 0 }, read, write, MiB, Array.Empty<QueryEffect>());
+
+        Assert.Equal(CandidateDecision.Selected, IndexAdvisor.Decide(true, Alone(0, 10), exceedsRemainingBudget: true));
+        Assert.Equal(CandidateDecision.RejectedNoReadGain, IndexAdvisor.Decide(false, Alone(0, 0), exceedsRemainingBudget: true));
+        Assert.Equal(CandidateDecision.RejectedWritePenalty, IndexAdvisor.Decide(false, Alone(10, 20), exceedsRemainingBudget: true));
+        Assert.Equal(CandidateDecision.RejectedBudget, IndexAdvisor.Decide(false, Alone(20, 10), exceedsRemainingBudget: true));
+        Assert.Equal(CandidateDecision.RejectedRedundant, IndexAdvisor.Decide(false, Alone(20, 10), exceedsRemainingBudget: false));
+    }
 }

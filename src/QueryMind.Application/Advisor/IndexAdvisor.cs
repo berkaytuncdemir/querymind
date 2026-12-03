@@ -24,12 +24,54 @@ public sealed record AdvisorOptions
 
     public long StorageBudgetBytes { get; }
 
+    public const double MaxWritePenaltyWeight = 10;
+
+    /// <summary>
+    /// How strongly write amplification counts against an index: 1 uses the modelled maintenance cost,
+    /// 0 ignores writes, values above 1 make the advisor more write-averse.
+    /// </summary>
+    public double WritePenaltyWeight
+    {
+        get => _writePenaltyWeight;
+        init
+        {
+            if (!double.IsFinite(value) || value is < 0 or > MaxWritePenaltyWeight)
+            {
+                throw new DomainException($"Write penalty weight must be between 0 and {MaxWritePenaltyWeight}.");
+            }
+
+            _writePenaltyWeight = value;
+        }
+    }
+
+    private readonly double _writePenaltyWeight = 1.0;
+
     public CandidateGenerationOptions Candidates { get; init; } = CandidateGenerationOptions.Default;
+}
+
+/// <summary>Why a candidate ended up in (or out of) the recommended set.</summary>
+public enum CandidateDecision
+{
+    Selected,
+
+    /// <summary>On its own the write amplification it causes outweighs its read gain.</summary>
+    RejectedWritePenalty,
+
+    /// <summary>No workload access gets cheaper with this index.</summary>
+    RejectedNoReadGain,
+
+    /// <summary>Worth building, but it does not fit into the remaining storage budget.</summary>
+    RejectedBudget,
+
+    /// <summary>Worth building alone, but the selected indexes already capture its benefit.</summary>
+    RejectedRedundant,
 }
 
 /// <summary>Stand-alone value of a candidate (as if it were the only new index).</summary>
 public sealed record CandidateScore(CandidateProfile Profile, double ReadGain, double WritePenalty, bool Selected)
 {
+    public CandidateDecision Decision { get; init; } = Selected ? CandidateDecision.Selected : CandidateDecision.RejectedRedundant;
+
     public double NetBenefit => ReadGain - WritePenalty;
 
     /// <summary>Net benefit per MiB of index: the density the greedy selector ranks by.</summary>
@@ -94,6 +136,26 @@ public sealed class IndexAdvisor
         _detector = detector ?? throw new ArgumentNullException(nameof(detector));
     }
 
+    internal static CandidateDecision Decide(bool selected, ConfigurationEvaluation alone, bool exceedsRemainingBudget)
+    {
+        if (selected)
+        {
+            return CandidateDecision.Selected;
+        }
+
+        if (alone.ReadGain <= 0)
+        {
+            return CandidateDecision.RejectedNoReadGain;
+        }
+
+        if (alone.NetBenefit <= 0)
+        {
+            return CandidateDecision.RejectedWritePenalty;
+        }
+
+        return exceedsRemainingBudget ? CandidateDecision.RejectedBudget : CandidateDecision.RejectedRedundant;
+    }
+
     public IndexAdvisorReport Recommend(Workload workload, StatisticsCatalog statistics, AdvisorOptions options)
     {
         ArgumentNullException.ThrowIfNull(workload);
@@ -114,7 +176,7 @@ public sealed class IndexAdvisor
         }
 
         CandidateGenerationResult generated = _generator.Generate(accesses, statistics, options.Candidates);
-        WorkloadCostModel model = _modelBuilder.Build(workload, accesses, generated.Candidates, statistics);
+        WorkloadCostModel model = _modelBuilder.Build(workload, accesses, generated.Candidates, statistics, options.WritePenaltyWeight);
         var problem = new IndexSelectionProblem(model, options.StorageBudgetBytes);
         IndexSelectionOutcome outcome = _engine.Run(problem);
         ConfigurationEvaluation best = outcome.Best.Evaluation;
@@ -124,7 +186,11 @@ public sealed class IndexAdvisor
             .Select(c =>
             {
                 ConfigurationEvaluation alone = model.Evaluate(new[] { c.Index });
-                return new CandidateScore(c, alone.ReadGain, alone.WritePenalty, selected.Contains(c.Index));
+                bool isSelected = selected.Contains(c.Index);
+                return new CandidateScore(c, alone.ReadGain, alone.WritePenalty, isSelected)
+                {
+                    Decision = Decide(isSelected, alone, best.SizeBytes + c.SizeBytes > options.StorageBudgetBytes),
+                };
             })
             .OrderByDescending(s => s.NetBenefit)
             .ThenBy(s => s.Profile.Candidate.CanonicalKey, StringComparer.Ordinal)

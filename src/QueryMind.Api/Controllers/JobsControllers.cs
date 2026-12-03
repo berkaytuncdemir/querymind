@@ -4,6 +4,7 @@ using QueryMind.Api.Contracts;
 using QueryMind.Api.Hosting;
 using QueryMind.Api.Jobs;
 using QueryMind.Application.Abstractions;
+using QueryMind.Application.Advisor;
 using QueryMind.Application.Benchmarking;
 using QueryMind.Application.Live;
 using QueryMind.Application.Simulation;
@@ -33,6 +34,7 @@ public sealed class SimulationsController : ControllerBase
         List<SimulationQuery> queries = request!.Queries.Select(q => q.ToSimulation()).ToList();
         IReadOnlyList<IndexCandidate> explicitIndexes = ReportMapper.Candidates(request.Indexes);
         long budget = RequestValidation.BudgetBytes(request.StorageBudgetMegabytes);
+        double weight = RequestValidation.WritePenaltyWeight(request.WritePenaltyWeight);
         List<LiveWorkloadQuery> live = request.Queries.Select(q => q.ToDomain()).ToList();
         RequestValidation.RequireUniqueIds(queries);
 
@@ -40,9 +42,9 @@ public sealed class SimulationsController : ControllerBase
         {
             IReadOnlyList<IndexCandidate> candidates = explicitIndexes.Count > 0
                 ? explicitIndexes
-                : await JobSupport.AdvisorCandidatesAsync(services, live, budget, progress, ct).ConfigureAwait(false);
+                : (await JobSupport.AdvisorAsync(services, live, budget, weight, progress, ct).ConfigureAwait(false)).Recommendations.Select(r => r.Candidate).ToList();
             WhatIfSimulationReport report = await services.GetRequiredService<IWhatIfSimulator>()
-                .SimulateAsync(new WhatIfSimulationRequest(queries, candidates), JobSupport.Range(progress, explicitIndexes.Count > 0 ? 0 : 20, 100), ct)
+                .SimulateAsync(new WhatIfSimulationRequest(queries, candidates), new ProgressRange(progress, explicitIndexes.Count > 0 ? 0 : 20, 100), ct)
                 .ConfigureAwait(false);
             return new JobResult(ReportKind.WhatIfSimulation, $"What-if: {queries.Count} queries, {candidates.Count} indexes", ReportMapper.WhatIf(report));
         });
@@ -71,6 +73,7 @@ public sealed class BenchmarksController : ControllerBase
         List<SimulationQuery> queries = request!.Queries.Select(q => q.ToSimulation()).ToList();
         IReadOnlyList<IndexCandidate> explicitIndexes = ReportMapper.Candidates(request.Indexes);
         long budget = RequestValidation.BudgetBytes(request.StorageBudgetMegabytes);
+        double weight = RequestValidation.WritePenaltyWeight(request.WritePenaltyWeight);
         List<LiveWorkloadQuery> live = request.Queries.Select(q => q.ToDomain()).ToList();
         RequestValidation.RequireUniqueIds(queries);
         int iterations = request.Iterations;
@@ -80,15 +83,25 @@ public sealed class BenchmarksController : ControllerBase
             throw new DomainException($"iterations must be in [1, {ShadowBenchmarkRequest.MaxIterations}] and warmupIterations in [0, {ShadowBenchmarkRequest.MaxIterations}].");
         }
 
+        // Pipeline streamed as benchmark.progress: [advisor] → HypoPG what-if → shadow build + measurements.
         JobSnapshot job = _jobs.Enqueue(JobKind.ShadowBenchmark, User.Identity?.Name ?? "anonymous", async (services, progress, ct) =>
         {
-            IReadOnlyList<IndexCandidate> indexes = explicitIndexes.Count > 0
-                ? explicitIndexes
-                : await JobSupport.AdvisorCandidatesAsync(services, live, budget, progress, ct).ConfigureAwait(false);
-            ShadowBenchmarkReport report = await services.GetRequiredService<IShadowBenchmarkRunner>()
-                .RunAsync(new ShadowBenchmarkRequest(queries, indexes, iterations, warmup), JobSupport.Range(progress, explicitIndexes.Count > 0 ? 0 : 20, 100), ct)
+            IndexAdvisorReport? advisor = null;
+            IReadOnlyList<IndexCandidate> indexes = explicitIndexes;
+            if (indexes.Count == 0)
+            {
+                advisor = await JobSupport.AdvisorAsync(services, live, budget, weight, progress, ct).ConfigureAwait(false);
+                indexes = advisor.Recommendations.Select(r => r.Candidate).ToList();
+            }
+
+            double start = explicitIndexes.Count > 0 ? 0 : 20;
+            WhatIfSimulationReport whatIf = await services.GetRequiredService<IWhatIfSimulator>()
+                .SimulateAsync(new WhatIfSimulationRequest(queries, indexes), new ProgressRange(progress, start, start + 20), ct)
                 .ConfigureAwait(false);
-            return new JobResult(ReportKind.ShadowBenchmark, $"Shadow benchmark: {queries.Count} queries, {indexes.Count} indexes", ReportMapper.Benchmark(report));
+            ShadowBenchmarkReport report = await services.GetRequiredService<IShadowBenchmarkRunner>()
+                .RunAsync(new ShadowBenchmarkRequest(queries, indexes, iterations, warmup), new ProgressRange(progress, start + 20, 100), ct)
+                .ConfigureAwait(false);
+            return new JobResult(ReportKind.ShadowBenchmark, $"Shadow benchmark: {queries.Count} queries, {indexes.Count} indexes", ReportMapper.Benchmark(report, whatIf, advisor));
         });
         return AcceptedAtAction(nameof(JobsController.Get), "Jobs", new { id = job.Id }, job);
     }
@@ -164,23 +177,22 @@ public sealed class DatabaseController : ControllerBase
 internal static class JobSupport
 {
     /// <summary>Runs the live advisor (without HypoPG verification) to pick the index set for a job.</summary>
-    public static async Task<IReadOnlyList<IndexCandidate>> AdvisorCandidatesAsync(
+    public static async Task<IndexAdvisorReport> AdvisorAsync(
         IServiceProvider services,
         IReadOnlyList<LiveWorkloadQuery> queries,
         long budget,
+        double writePenaltyWeight,
         IProgress<OperationProgress> progress,
         CancellationToken cancellationToken)
     {
         LiveAdvisorResult result = await services.GetRequiredService<LiveWorkloadAdvisor>()
-            .RecommendAsync(new LiveAdvisorRequest(queries, budget, VerifyWithHypoPg: false), Range(progress, 0, 20), cancellationToken)
+            .RecommendAsync(new LiveAdvisorRequest(queries, budget, VerifyWithHypoPg: false, writePenaltyWeight), new ProgressRange(progress, 0, 20), cancellationToken)
             .ConfigureAwait(false);
         if (result.Report.Recommendations.Count == 0)
         {
             throw new DomainException("The advisor found no index worth building for this workload and budget.");
         }
 
-        return result.Report.Recommendations.Select(r => r.Candidate).ToList();
+        return result.Report;
     }
-
-    public static IProgress<OperationProgress> Range(IProgress<OperationProgress> parent, double start, double end) => new ProgressRange(parent, start, end);
 }

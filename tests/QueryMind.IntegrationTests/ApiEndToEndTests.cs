@@ -91,6 +91,9 @@ public sealed class ApiEndToEndTests : IAsyncLifetime
         Assert.NotEmpty(percents);
         Assert.Equal(percents.OrderBy(p => p), percents);
         Assert.Contains(events, e => e.Name == "benchmark.progress" && e.Snapshot.GetProperty("stage").GetString() == "build-indexes");
+        // The single job streams the whole pipeline: advisor (0–20%), HypoPG what-if (20–40%), shadow benchmark (40–100%).
+        Assert.Contains(events, e => e.Name == "benchmark.progress" && e.Snapshot.GetProperty("stage").GetString() == "select");
+        Assert.Contains(events, e => e.Name == "benchmark.progress" && e.Snapshot.GetProperty("stage").GetString() == "what-if");
 
         using HttpResponseMessage reportResponse = await client.GetAsync(new Uri($"/api/v1/reports/{jobId}", UriKind.Relative));
         Assert.Equal(HttpStatusCode.OK, reportResponse.StatusCode);
@@ -102,6 +105,11 @@ public sealed class ApiEndToEndTests : IAsyncLifetime
         JsonElement byCustomer = report.GetProperty("queries").EnumerateArray().Single(q => q.GetProperty("queryId").GetString() == "by-customer");
         Assert.True(byCustomer.GetProperty("after").GetProperty("medianExecutionMs").GetDouble() < byCustomer.GetProperty("before").GetProperty("medianExecutionMs").GetDouble());
         Assert.True(report.GetProperty("totalIndexSizeBytes").GetInt64() > 0);
+        Assert.True(report.GetProperty("whatIf").GetProperty("improvementPercent").GetDouble() > 0);
+        Assert.False(string.IsNullOrEmpty(byCustomer.GetProperty("before").GetProperty("planJson").GetString()));
+        JsonElement candidates = report.GetProperty("advisor").GetProperty("candidates");
+        Assert.Contains(candidates.EnumerateArray(), c => c.GetProperty("decision").GetString() == "Selected");
+        Assert.All(candidates.EnumerateArray(), c => Assert.StartsWith("CREATE INDEX", c.GetProperty("createIndexSql").GetString(), StringComparison.Ordinal));
         Assert.Equal(0L, await _db.ScalarAsync<long>(_db.ShadowConnectionString, "SELECT count(*) FROM pg_indexes WHERE indexname LIKE 'qm\\_%'"));
 
         using HttpResponseMessage history = await client.GetAsync(new Uri("/api/v1/reports?kind=ShadowBenchmark", UriKind.Relative));

@@ -24,7 +24,8 @@ public sealed class WorkloadCostModelBuilder
         Workload workload,
         IReadOnlyList<ScanAccess> accesses,
         IReadOnlyList<GeneratedCandidate> candidates,
-        StatisticsCatalog statistics)
+        StatisticsCatalog statistics,
+        double writePenaltyWeight = 1.0)
     {
         ArgumentNullException.ThrowIfNull(workload);
         ArgumentNullException.ThrowIfNull(accesses);
@@ -92,7 +93,7 @@ public sealed class WorkloadCostModelBuilder
             .Select(q => new QueryBaseline(q.Id, q.Kind, q.Frequency, q.Plan?.Root.Estimate.TotalCost ?? 0))
             .ToList();
 
-        return new WorkloadCostModel(profiles, rows, writes, baselines, maintenance, _writeModel);
+        return new WorkloadCostModel(profiles, rows, writes, baselines, maintenance, _writeModel, writePenaltyWeight);
     }
 
     /// <summary>

@@ -1,0 +1,32 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    color-scheme: dark;
+    font-family: 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  }
+
+  body {
+    @apply min-h-screen bg-surface-950 text-slate-200 antialiased;
+  }
+
+  ::selection {
+    @apply bg-cyan-500/30;
+  }
+}
+
+/* React Flow dark theme tweaks */
+.react-flow {
+  --xy-background-color: transparent;
+  --xy-controls-button-background-color: #111827;
+  --xy-controls-button-background-color-hover: #1f2937;
+  --xy-controls-button-color: #cbd5e1;
+  --xy-controls-button-border-color: #1f2937;
+  --xy-minimap-background-color: #0b1220;
+}
+
+.react-flow__node-plan {
+  cursor: default;
+}

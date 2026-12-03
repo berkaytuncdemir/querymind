@@ -75,8 +75,15 @@ public sealed class WorkloadCostModel
         IReadOnlyList<WriteProfile> writes,
         IReadOnlyList<QueryBaseline> baselines,
         IReadOnlyList<MaintainedIndex> candidateMaintenance,
-        WritePenaltyModel writeModel)
+        WritePenaltyModel writeModel,
+        double writePenaltyWeight = 1.0)
     {
+        if (!double.IsFinite(writePenaltyWeight) || writePenaltyWeight < 0)
+        {
+            throw new DomainException("Write penalty weight must be a non-negative number.");
+        }
+
+        WritePenaltyWeight = writePenaltyWeight;
         Candidates = candidates ?? throw new ArgumentNullException(nameof(candidates));
         _accesses = accesses ?? throw new ArgumentNullException(nameof(accesses));
         _writes = writes ?? throw new ArgumentNullException(nameof(writes));
@@ -98,6 +105,9 @@ public sealed class WorkloadCostModel
     }
 
     public IReadOnlyList<CandidateProfile> Candidates { get; }
+
+    /// <summary>Multiplier applied to the write amplification penalty (1 = modelled cost, 0 = ignore writes).</summary>
+    public double WritePenaltyWeight { get; }
 
     public IReadOnlyList<AccessBenefitRow> Accesses => _accesses;
 
@@ -152,7 +162,7 @@ public sealed class WorkloadCostModel
             all.AddRange(added);
             double before = _writeModel.StatementCost(write.Kind, write.RowsPerExecution, write.UpdatedColumns, write.ExistingIndexes);
             double after = _writeModel.StatementCost(write.Kind, write.RowsPerExecution, write.UpdatedColumns, all);
-            writeByQuery[write.QueryId] = writeByQuery.GetValueOrDefault(write.QueryId) + Math.Max(0, after - before);
+            writeByQuery[write.QueryId] = writeByQuery.GetValueOrDefault(write.QueryId) + (WritePenaltyWeight * Math.Max(0, after - before));
         }
 
         double readGain = 0;

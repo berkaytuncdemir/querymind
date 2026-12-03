@@ -46,3 +46,16 @@ public sealed class RateLimitedApiFactory : QueryMindApiFactory
 
     protected override int HeavyPermitsPerMinute => 1;
 }
+
+/// <summary>Same host with demo sessions and a browser origin enabled, as in Development.</summary>
+public sealed class DemoApiFactory : QueryMindApiFactory
+{
+    public const string WebOrigin = "http://localhost:5173";
+
+    protected override void ConfigureWebHost(IWebHostBuilder builder)
+    {
+        base.ConfigureWebHost(builder);
+        builder.UseSetting("QueryMind:Security:DemoMode", "true");
+        builder.UseSetting("QueryMind:Cors:AllowedOrigins:0", WebOrigin);
+    }
+}

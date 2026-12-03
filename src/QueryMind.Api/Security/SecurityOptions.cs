@@ -35,6 +35,14 @@ public sealed class SecurityOptions
 
     public JwtOptions Jwt { get; set; } = new();
 
+    /// <summary>
+    /// When true, <c>POST /api/v1/auth/demo</c> issues a JWT for the <see cref="DemoClientName"/> client without an API
+    /// key (one-click sessions for local dashboards). Keep disabled on shared deployments.
+    /// </summary>
+    public bool DemoMode { get; set; }
+
+    public const string DemoClientName = "demo";
+
     public IReadOnlyList<string> Validate()
     {
         var errors = new List<string>();

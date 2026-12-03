@@ -24,6 +24,7 @@ public static class ReportMapper
                 index = r.Candidate.Name,
                 definition = r.Candidate.CanonicalKey,
                 table = r.Candidate.Relation.QualifiedName,
+                shape = IndexShapeDto.From(r.Candidate),
                 r.CreateIndexSql,
                 r.HypotheticalIndexSql,
                 r.EstimatedSizeBytes,
@@ -33,7 +34,13 @@ public static class ReportMapper
             }),
             candidates = report.CandidateScores.Select(s => new
             {
+                index = s.Profile.Candidate.Name,
                 definition = s.Profile.Candidate.CanonicalKey,
+                table = s.Profile.Candidate.Relation.QualifiedName,
+                createIndexSql = s.Profile.Candidate.ToCreateIndexSql(concurrently: true),
+                origins = s.Profile.Origins.ToString(),
+                sourceQueryIds = s.Profile.SourceQueryIds,
+                decision = s.Decision,
                 sizeBytes = s.Profile.SizeBytes,
                 s.ReadGain,
                 s.WritePenalty,
@@ -122,11 +129,13 @@ public static class ReportMapper
         };
     }
 
-    public static object Benchmark(ShadowBenchmarkReport report)
+    public static object Benchmark(ShadowBenchmarkReport report, WhatIfSimulationReport? whatIf = null, IndexAdvisorReport? advisor = null)
     {
         ArgumentNullException.ThrowIfNull(report);
         return new
         {
+            whatIf = whatIf is null ? null : WhatIf(whatIf),
+            advisor = advisor is null ? null : Advisor(advisor),
             report.ShadowDatabase,
             report.Iterations,
             report.WarmupIterations,

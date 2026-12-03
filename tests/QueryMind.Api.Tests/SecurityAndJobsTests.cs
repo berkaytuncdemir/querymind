@@ -149,7 +149,7 @@ public sealed class SecurityAndJobsTests : IClassFixture<QueryMindApiFactory>
 
         JsonElement job = await WaitForFinishAsync(client, response.Headers.Location!);
         Assert.Equal("Failed", job.GetProperty("state").GetString());
-        Assert.Contains("shadow database is not configured", job.GetProperty("error").GetString(), StringComparison.Ordinal);
+        Assert.Contains("database is not configured", job.GetProperty("error").GetString(), StringComparison.Ordinal);
         Assert.Equal(QueryMindApiFactory.ClientName, job.GetProperty("requestedBy").GetString());
     }
 

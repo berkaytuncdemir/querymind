@@ -6,6 +6,7 @@ builder.Services.AddQueryMindApi(builder.Configuration);
 
 WebApplication app = builder.Build();
 app.UseQueryMindErrors();
+app.UseCors(ServiceRegistration.CorsPolicy);
 app.UseAuthentication();
 app.UseAuthorization();
 app.UseRateLimiter();

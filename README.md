@@ -7,10 +7,12 @@ QueryMind is not an LLM wrapper. Its core is a deterministic engine that parses 
 cost model to run *what-if* index simulations, and selects the index set that maximises
 **read gain − write amplification penalty** for a whole workload under a storage budget.
 
-> Status: **Phase 2 complete** — PostgreSQL 16 + HypoPG what-if simulation, shadow benchmark validation,
-> hybrid AI explanations, secured REST + SignalR API. 347 passing tests (including end-to-end tests against a
-> real PostgreSQL 16 + HypoPG server), zero warnings.
-> Phase 3 adds the React dashboard; Phase 4 benchmarks, TPC-H-like seeder and CI.
+> Status: **Phase 3 complete**: PostgreSQL 16 + HypoPG what-if simulation, shadow benchmark validation,
+> hybrid AI explanations, a secured REST + SignalR API and a React dashboard. 358 .NET tests (including end-to-end
+> tests against a real PostgreSQL 16 + HypoPG server) and 36 frontend tests, zero warnings.
+> Phase 4 adds benchmark charts, a TPC-H-like seeder and CI.
+
+![QueryMind dashboard](docs/images/dashboard.png)
 
 ## Solution layout
 
@@ -145,6 +147,7 @@ All endpoints except `/health` and `POST /api/v1/auth/token` require `X-Api-Key`
 | Method | Path | Purpose |
 |---|---|---|
 | POST | `/api/v1/auth/token` | Exchange an API key for a JWT |
+| POST | `/api/v1/auth/demo` | Anonymous demo JWT (only when `QueryMind:Security:DemoMode` is on; 404 otherwise) |
 | POST | `/api/v1/plans/analyze` | EXPLAIN JSON → plan graph + findings |
 | POST | `/api/v1/plans/capture` | Capture a plan from `target_db` (ANALYZE only for SELECT) |
 | POST | `/api/v1/plans/explain` | Root causes + rewrites (LLM or rule-based) |
@@ -160,6 +163,36 @@ All endpoints except `/health` and `POST /api/v1/auth/token` require `X-Api-Key`
 `Subscribe(jobId)` and receive `simulation.progress` / `benchmark.progress` (percent, stage, message),
 `job.completed` and `job.failed`. Rate limiting is per client: a global fixed window, a stricter `heavy` policy for
 simulations, benchmarks and live analysis, and a per-IP limit on token issuance (429 + `Retry-After`).
+
+## Phase 3: web dashboard (`web/`)
+
+React 18 + TypeScript (strict, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`) + Vite + Tailwind,
+`@xyflow/react` for plan trees, `@microsoft/signalr` for live progress and `lucide-react` icons. Dark-first UI.
+
+| Area | What it does |
+|---|---|
+| **Top bar** | One-click demo session or API key → JWT exchange; live hub status; target DB / PG / HypoPG versions |
+| **Workload Studio** | Queries with per-hour frequencies (SELECT/INSERT/UPDATE/DELETE mix bar), `Max Index Storage MB` and `Write Penalty Weight` sliders, three templates on the demo dataset |
+| **Live pipeline** | One shadow benchmark job streamed over `benchmark.progress`: workload analysis (0–20%) → HypoPG what-if (20–40%) → shadow DB build + `EXPLAIN ANALYZE` before/after (40–100%) |
+| **`QueryPlanCanvas`** | Hierarchical plan tree per query: operator, estimated vs actual rows with amber/red badges for 10×/100× misestimates, cost, exclusive ms, rows removed by filters; toggle *Optimizasyon Öncesi / Sonrası Plan* (measured plans from the shadow DB, or HypoPG estimates before a benchmark) |
+| **Index candidates** | Read gain, write penalty, net cost-benefit, size MB and the advisor's decision: *Seçildi*, or *Elendi* with the reason (Bütçe, Yazma Cezası, Kazanç Yok, Gereksiz) |
+| **Root-cause drawer** | AI or rule-based root causes and query rewrite suggestions for a query, or DDL, scores and HypoPG verification for an index |
+
+The write penalty weight is a first-class advisor input (`writePenaltyWeight`, 0–10, default 1) on
+`/advisor/recommend`, `/advisor/live`, `/simulations` and `/benchmarks`; every scored candidate now carries a
+`decision`, and benchmark reports include the advisor and HypoPG reports that produced them.
+
+```bash
+./scripts/seed-demo.sh   # demo dataset on target_db, cloned to shadow_db: 50k customers, 1M orders,
+                         # ~2.5M order_items, 5k products, 500k event_log rows (~40 s)
+
+# API in Development: demo sessions on, CORS for the Vite dev server
+cd src/QueryMind.Api && ASPNETCORE_ENVIRONMENT=Development ASPNETCORE_URLS=http://localhost:5080 dotnet run
+
+# dashboard (proxies /api and /hubs to QUERYMIND_API_URL, default http://localhost:5080)
+cd web && npm ci && npm run dev    # http://localhost:5173
+npm run build && npm run lint && npm test
+```
 
 ## Running locally
 

@@ -11,7 +11,7 @@ namespace QueryMind.Application.Live;
 /// <summary>A workload statement given as plain SQL; its plan and statistics are captured from the target database.</summary>
 public sealed record LiveWorkloadQuery(string Id, string Sql, double Frequency = 1, double? RowsAffectedPerExecution = null);
 
-public sealed record LiveAdvisorRequest(IReadOnlyList<LiveWorkloadQuery> Queries, long StorageBudgetBytes, bool VerifyWithHypoPg = true);
+public sealed record LiveAdvisorRequest(IReadOnlyList<LiveWorkloadQuery> Queries, long StorageBudgetBytes, bool VerifyWithHypoPg = true, double WritePenaltyWeight = 1.0);
 
 public sealed record LiveAdvisorResult(IndexAdvisorReport Report, WhatIfSimulationReport? Verification, StatisticsCatalog Statistics);
 
@@ -73,7 +73,7 @@ public sealed class LiveWorkloadAdvisor
 
         StatisticsCatalog catalog = await _statistics.CollectAsync(relations, cancellationToken).ConfigureAwait(false);
         progress?.Report(OperationProgress.Create(verify ? 45 : 90, "select", "Running workload-aware index selection"));
-        IndexAdvisorReport report = _advisor.Recommend(workload, catalog, new AdvisorOptions(request.StorageBudgetBytes));
+        IndexAdvisorReport report = _advisor.Recommend(workload, catalog, new AdvisorOptions(request.StorageBudgetBytes) { WritePenaltyWeight = request.WritePenaltyWeight });
 
         WhatIfSimulationReport? verification = null;
         if (verify && report.Recommendations.Count > 0)

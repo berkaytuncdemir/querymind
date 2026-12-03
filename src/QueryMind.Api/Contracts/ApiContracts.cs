@@ -41,7 +41,8 @@ public sealed record TableStatisticsDto(
 public sealed record RecommendRequest(
     IReadOnlyList<WorkloadQueryDto> Queries,
     IReadOnlyList<TableStatisticsDto> Tables,
-    double StorageBudgetMegabytes);
+    double StorageBudgetMegabytes,
+    double WritePenaltyWeight = 1.0);
 
 public sealed record LiveQueryDto(string Id, string Sql, double Frequency = 1, double? RowsAffectedPerExecution = null)
 {
@@ -51,7 +52,7 @@ public sealed record LiveQueryDto(string Id, string Sql, double Frequency = 1, d
 }
 
 /// <summary>Live recommendation: plans and statistics are captured from the target database.</summary>
-public sealed record LiveRecommendRequest(IReadOnlyList<LiveQueryDto> Queries, double StorageBudgetMegabytes = 512, bool VerifyWithHypoPg = true);
+public sealed record LiveRecommendRequest(IReadOnlyList<LiveQueryDto> Queries, double StorageBudgetMegabytes = 512, bool VerifyWithHypoPg = true, double WritePenaltyWeight = 1.0);
 
 public sealed record IndexKeyDto(string Column, bool Descending = false);
 
@@ -72,7 +73,11 @@ public sealed record IndexDefinitionDto(string Table, IReadOnlyList<IndexKeyDto>
 }
 
 /// <summary>What-if simulation. When <see cref="Indexes"/> is empty the live advisor chooses the candidates.</summary>
-public sealed record SimulationRequest(IReadOnlyList<LiveQueryDto> Queries, IReadOnlyList<IndexDefinitionDto>? Indexes = null, double StorageBudgetMegabytes = 512);
+public sealed record SimulationRequest(
+    IReadOnlyList<LiveQueryDto> Queries,
+    IReadOnlyList<IndexDefinitionDto>? Indexes = null,
+    double StorageBudgetMegabytes = 512,
+    double WritePenaltyWeight = 1.0);
 
 /// <summary>Shadow benchmark. When <see cref="Indexes"/> is empty the advisor's best set is benchmarked.</summary>
 public sealed record BenchmarkRequest(
@@ -80,9 +85,23 @@ public sealed record BenchmarkRequest(
     IReadOnlyList<IndexDefinitionDto>? Indexes = null,
     double StorageBudgetMegabytes = 512,
     int Iterations = 5,
-    int WarmupIterations = 1);
+    int WarmupIterations = 1,
+    double WritePenaltyWeight = 1.0);
 
 public sealed record TokenRequest(string ApiKey);
+
+/// <summary>Front-end friendly description of an index: table, ordered key columns and INCLUDE columns.</summary>
+public sealed record IndexShapeDto(string Table, IReadOnlyList<IndexKeyDto> KeyColumns, IReadOnlyList<string> IncludeColumns)
+{
+    public static IndexShapeDto From(IndexCandidate candidate)
+    {
+        ArgumentNullException.ThrowIfNull(candidate);
+        return new IndexShapeDto(
+            candidate.Relation.QualifiedName,
+            candidate.KeyColumns.Select(k => new IndexKeyDto(k.Column, k.Direction == SortDirection.Descending)).ToList(),
+            candidate.IncludeColumns);
+    }
+}
 
 public static class RequestValidation
 {
@@ -94,6 +113,16 @@ public static class RequestValidation
         }
 
         return (long)(megabytes * 1024 * 1024);
+    }
+
+    public static double WritePenaltyWeight(double weight)
+    {
+        if (!double.IsFinite(weight) || weight < 0 || weight > Application.Advisor.AdvisorOptions.MaxWritePenaltyWeight)
+        {
+            throw new DomainException($"writePenaltyWeight must be between 0 and {Application.Advisor.AdvisorOptions.MaxWritePenaltyWeight}.");
+        }
+
+        return weight;
     }
 
     public static void RequireUniqueIds(IReadOnlyList<SimulationQuery> queries)

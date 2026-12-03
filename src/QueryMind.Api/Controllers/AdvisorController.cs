@@ -22,7 +22,7 @@ public sealed class AdvisorController : ControllerBase
         long budget = RequestValidation.BudgetBytes(request!.StorageBudgetMegabytes);
         Workload workload = builder.Build(request.Queries.Select(q => new WorkloadQueryInput(q.Id, q.Sql, q.Frequency, q.ExplainJson, q.RowsAffectedPerExecution)));
         var statistics = new StatisticsCatalog((request.Tables ?? []).Select(t => t.ToDomain()));
-        return Ok(ReportMapper.Advisor(advisor.Recommend(workload, statistics, new AdvisorOptions(budget))));
+        return Ok(ReportMapper.Advisor(advisor.Recommend(workload, statistics, new AdvisorOptions(budget) { WritePenaltyWeight = RequestValidation.WritePenaltyWeight(request.WritePenaltyWeight) })));
     }
 
     /// <summary>Live recommendation: plans and statistics come from the target database, verified with HypoPG.</summary>
@@ -32,7 +32,7 @@ public sealed class AdvisorController : ControllerBase
     {
         RequestValidation.RequireQueries(request?.Queries);
         LiveAdvisorResult result = await advisor.RecommendAsync(
-            new LiveAdvisorRequest(request!.Queries.Select(q => q.ToDomain()).ToList(), RequestValidation.BudgetBytes(request.StorageBudgetMegabytes), request.VerifyWithHypoPg),
+            new LiveAdvisorRequest(request!.Queries.Select(q => q.ToDomain()).ToList(), RequestValidation.BudgetBytes(request.StorageBudgetMegabytes), request.VerifyWithHypoPg, RequestValidation.WritePenaltyWeight(request.WritePenaltyWeight)),
             progress: null,
             cancellationToken).ConfigureAwait(false);
         return Ok(ReportMapper.Live(result));
