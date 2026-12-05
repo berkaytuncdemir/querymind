@@ -1,6 +1,6 @@
 # QueryMind
 
-[![CI](https://github.com/byberkaywinner-sudo/querymind/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/byberkaywinner-sudo/querymind/actions/workflows/ci.yml)
+[![CI](https://github.com/berkaytuncdemir/querymind/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/berkaytuncdemir/querymind/actions/workflows/ci.yml)
 ![.NET 8](https://img.shields.io/badge/.NET-8-512BD4)
 ![PostgreSQL 16 + HypoPG](https://img.shields.io/badge/PostgreSQL-16%20%2B%20HypoPG-336791)
 ![React 18](https://img.shields.io/badge/React-18%20%2B%20TypeScript-149ECA)
@@ -20,7 +20,7 @@ and re-running `EXPLAIN ANALYZE`.
 
 | | |
 |---|---|
-| **1M-order benchmark** | Frequency-weighted workload time **22.54 s → 39.15 ms per hour of workload (−99.83 %)**, measured, not estimated |
+| **1M-order benchmark** | Advisor picks **3 of 15** candidates within a 256 MB budget (117.5 MB). Prediction vs. reality: cost model **−92.6 %**, HypoPG planner **−99.95 %**, shadow-DB measurement **22.54 s → 39.15 ms** of frequency-weighted workload time per hour (**−99.83 %**). Baseline: primary keys only, no secondary indexes ([details](#benchmark-e-commerce-template-on-1m-orders)) |
 | **Write-aware** | HOT-update-aware B-tree maintenance model; a tunable *write penalty weight* rejects indexes whose writes cost more than their reads save |
 | **Validated** | HypoPG what-if plans + shadow DB `EXPLAIN ANALYZE` before/after, indexes always dropped afterwards |
 | **Explainable** | Every candidate carries a decision (selected / rejected: budget, write penalty, no read gain, subsumed / redundant) and every query a root-cause analysis |
@@ -152,8 +152,8 @@ picked; an index the planner ignores is a modelling error made visible.
 
 Planner cost is still not time. The shadow benchmark runs on `shadow_db`, an isolated copy, never on the analysed
 database. It validates every statement, then runs warm-up + N × `EXPLAIN (ANALYZE, BUFFERS)` and takes the median
-time and shared hit/read blocks. It then builds the indexes for real (`CREATE INDEX CONCURRENTLY`, size from
-`pg_relation_size`, build time), measures again and drops every index it created, also on failure or
+time and shared hit/read blocks. It then builds the indexes for real (plain `CREATE INDEX` under a
+`statement_timeout`, size from `pg_relation_size`, build time), measures again and drops every index it created, also on failure or
 cancellation. Writes run in rolled-back transactions. A single job streams the whole pipeline over SignalR:
 advisor 0–20 %, HypoPG 20–40 %, shadow 40–100 %.
 
@@ -163,6 +163,20 @@ Measured on 2026-12-03 with the dashboard's *E-Ticaret 1M Satır Darboğazı* te
 (1M orders, 2M order items, 50k customers), PostgreSQL 16.15, HypoPG 1.4.0, 4 vCPUs, default `postgresql.conf`,
 256 MB index budget, write penalty weight 1. Each query ran 5 measured times after 1 warm-up, and the table shows
 the median.
+
+**Baseline schema.** The seeded tables have primary keys (and `products.sku UNIQUE`) and foreign-key constraints,
+but **no secondary indexes**: `orders.customer_id`, `orders.status`, `orders.created_at` and `customers.email` are
+unindexed. PostgreSQL does not index foreign-key columns automatically. Against this baseline, *any* sensible index
+on the hot lookups gives a large speed-up, so the −99.83 % mostly shows how bad the starting point is. The
+advisor-specific results are which 3 of 15 candidates it picks under the budget and write penalty, which ones it
+rejects as subsumed, and how close the model's prediction (−92.6 %) comes to the measurement.
+
+| Level | Workload change | What it is |
+|---|---:|---|
+| Cost model (`WorkloadCostModel`) | −92.6 % | Prediction used for selection, in planner cost units |
+| HypoPG what-if | −99.95 % | Real planner, hypothetical indexes, cost units |
+| Shadow DB `EXPLAIN ANALYZE` | −99.83 % (22.54 s → 39.15 ms / h) | Measured median execution time, indexes really built |
+
 
 | Query (frequency / h) | Before | After | Speedup | Shared blocks |
 |---|---:|---:|---:|---:|
@@ -183,6 +197,38 @@ the median.
   `Index Only Scan` on `(customer_id, created_at DESC) INCLUDE (…)` after.
 
 ![Benchmark analytics](docs/screenshots/benchmark-charts.png)
+
+## Limitations & Threats to Validity
+
+* **Synthetic workload.** The data comes from a deterministic generator with Zipf (s = 0.9) customer and product skew
+  and Pareto prices. Query frequencies are set by the template, not taken from `pg_stat_statements` on a real
+  system. Real workloads have different skew, correlation between columns and query mixes, and the advisor's
+  choices depend directly on them.
+* **Weak baseline.** The benchmark starts from primary keys only (see above). The headline percentage would be much
+  smaller against a schema a DBA had already indexed. That case is not benchmarked yet.
+* **Single-node shadow, no concurrency.** `target_db` and `shadow_db` run on the same PostgreSQL instance, so they
+  share CPU, I/O and `shared_buffers`. Each statement runs alone, and benchmarks are serialised. Lock contention,
+  concurrent writers, autovacuum interference and replication are not measured. Production latency under load can
+  differ a lot.
+* **Warm cache.** One warm-up run precedes 5 measured runs, so the medians mostly reflect a warm buffer cache.
+  Shared read vs. hit blocks are reported, but cold-cache (first-touch) latency and OS page cache effects are not
+  isolated. Tables much larger than RAM or `shared_buffers` would shift both the before and the after numbers.
+* **Writes are measured on single statements.** Sub-millisecond write timings are within noise. The write penalty
+  is shown through extra blocks touched (15 → 21, 3 → 9), not through sustained write throughput, WAL volume or
+  index bloat over time.
+* **Model assumptions.** The cost model uses default planner cost constants and a global HOT success rate (0.9),
+  not per-table fill factor or observed `n_tup_hot_upd`. Selection reaches a local optimum (greedy and knapsack-DP
+  start points, then local search), not a proven global one.
+* **One machine, one run.** 4 vCPUs and a default `postgresql.conf`. Each result is from a single benchmark run on
+  2026-12-03, with no repeated runs or confidence intervals across machines.
+
+## Design decisions
+
+Architecture Decision Records in [`docs/adr/`](docs/adr/):
+
+- [ADR 001: Write-penalty, HOT-aware cost model under a storage budget](docs/adr/001-write-penalty-and-hot-aware-cost-model.md)
+- [ADR 002: Index subsumption rule and multi-strategy selection](docs/adr/002-index-subsumption-and-knapsack-selection.md)
+- [ADR 003: Validate on a shadow database, not HypoPG alone](docs/adr/003-shadow-db-validation-over-hypopg-alone.md)
 
 ## Dashboard
 
@@ -336,3 +382,7 @@ CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs on every push:
 2. Web lint, tests and build.
 3. `docker compose build`, `docker compose up --wait` and a smoke test through nginx: health, demo token, both
    databases reachable with HypoPG, startup seeding finished.
+
+## License
+
+[MIT](LICENSE) © 2026 İbrahim Berkay Tunçdemir
